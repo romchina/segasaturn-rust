@@ -63,6 +63,8 @@ _vectors:
 /* SCSP register offsets relative to %a6 (0x00100000) */
 .equ SCSP_SLOT14_W11, 0x01D6
 .equ SCSP_SLOT15_W11, 0x01F6
+.equ SCSP_SLOT16_W11, 0x0216
+.equ SCSP_SLOT17_W11, 0x0236
 .equ SCSP_MVOL,       0x0400
 .equ SCSP_RBL_RBP,    0x0402
 .equ SCSP_MSLC_CA,    0x0408
@@ -85,6 +87,7 @@ _vectors:
 .equ OP_SET_MIX,        6
 .equ OP_SET_DSP_PRESET, 7
 .equ OP_SET_VOICE_DSP,  8
+.equ OP_SET_CDDA_VOL,   9
 
 /* Timer A reload: TACTL = 4 (/16 samples), TIMA = 0xE4 (28 ticks -> ~98.4 Hz) */
 .equ TIMA_RELOAD,     0x04E4
@@ -234,6 +237,8 @@ _start:
     beq.w   .Lop_dsp_preset
     cmpi.w  #OP_SET_VOICE_DSP, %d3
     beq.w   .Lop_voice_dsp
+    cmpi.w  #OP_SET_CDDA_VOL, %d3
+    beq.w   .Lop_cdda_vol
     bra     .Lcmd_done
 
 .Lop_play:
@@ -346,6 +351,11 @@ _start:
     lsl.w   #5, %d0
     lea     0(%a6, %d0.w), %a0
     move.w  MB_W10_DSP(%a5), 0x14(%a0)
+    bra.s   .Lcmd_done
+
+.Lop_cdda_vol:
+    move.w  MB_W11_MIX(%a5), SCSP_SLOT16_W11(%a6)
+    move.w  MB_PARAM0(%a5), SCSP_SLOT17_W11(%a6)
 
 .Lcmd_done:
     move.w  %d3, MB_LAST_OPCODE(%a5)
@@ -461,13 +471,17 @@ _wait_one_sample:
 .Lwait_sample_done:
     rts
 
-/* Poll MSLC/CA for slots 0..7 and publish 4-bit CA words to mailbox. */
+/* Poll MSLC/CA for slots 0..7 and publish 4-bit CA words to mailbox.
+ * Wait one 44.1 kHz sample after writing MSLC so the SCSP hardware / Mednafen latches CA. */
 _poll_slot_cas:
     lea     MB_SLOT_CA(%a5), %a1
     moveq   #0, %d1
     moveq   #7, %d7
 .Lpoll_ca_loop:
     move.w  %d1, SCSP_MSLC_CA(%a6)
+    move.w  %d1, -(%sp)
+    bsr.s   _wait_one_sample
+    move.w  (%sp)+, %d1
     move.w  SCSP_MSLC_CA(%a6), %d0
     lsr.w   #7, %d0
     andi.w  #0x000F, %d0

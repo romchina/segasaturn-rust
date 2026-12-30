@@ -63,6 +63,7 @@ const OP_SET_PITCH: u16 = 5;
 const OP_SET_MIX: u16 = 6;
 const OP_SET_DSP_PRESET: u16 = 7;
 const OP_SET_VOICE_DSP: u16 = 8;
+const OP_SET_CDDA_VOL: u16 = 9;
 
 const BOOT_SETTLE_LOOPS: u32 = 60_000;
 const BOOT_TIMEOUT_LOOPS: u32 = 2_000_000;
@@ -479,6 +480,35 @@ impl SoundDriver {
         write_mb_u16(OFF_SLOT, slot as u16);
         write_mb_u16(OFF_W10_DSP, w10);
         self.dispatch(OP_SET_VOICE_DSP)
+    }
+
+    /// Configures CD-DA external audio mixing on SCSP slots 16 (L) and 17 (R) via the 68EC000.
+    pub fn set_cdda_volume(
+        &mut self,
+        left_vol: u8,
+        right_vol: u8,
+        left_pan: u8,
+        right_pan: u8,
+    ) -> Result<(), DriverError> {
+        let lv = left_vol.min(7) as u16;
+        let rv = right_vol.min(7) as u16;
+        let lp = (left_pan as u16) & 0x1F;
+        let rp = (right_pan as u16) & 0x1F;
+        let left_word = (lv << 13) | (lp << 8) | (lv << 5) | lp;
+        let right_word = (rv << 13) | (rp << 8) | (rv << 5) | rp;
+        write_mb_u16(OFF_W11_MIX, left_word);
+        write_mb_u16(OFF_PARAM0, right_word);
+        self.dispatch(OP_SET_CDDA_VOL)
+    }
+
+    /// Reads the latest published 4-bit call address (`CA`) for monitored slot `0..8`.
+    #[inline]
+    pub fn slot_ca(&self, slot: u8) -> u8 {
+        if (slot as usize) < MONITORED_SLOTS {
+            (read_mb_u16(OFF_SLOT_CA + (slot as usize) * 2) & 0x0F) as u8
+        } else {
+            0
+        }
     }
 
     /// Reads a snapshot of live M68EC000 telemetry and per-slot `CA` values from Sound RAM.

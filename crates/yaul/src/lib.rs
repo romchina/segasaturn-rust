@@ -20,6 +20,7 @@ pub mod smpc;
 pub mod vdp;
 pub mod vdp1;
 pub mod vdp2;
+pub mod video;
 
 pub mod prelude {
     pub use crate::gamemath::{Fix16, Int16Vec2, Rgb1555, Vec2, Vec3};

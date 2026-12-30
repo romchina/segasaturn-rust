@@ -530,3 +530,52 @@ pub fn read_sectors_async_poll(
 
     Ok(chunk_bytes)
 }
+
+/// Polls an active asynchronous read and transfers ready whole sectors via SH-2 CPU-DMAC.
+///
+/// Returns `Ok(0)` immediately if no sectors are buffered or the read is complete.
+/// Otherwise transfers whole 2048-byte sectors (at most `dst.len() / 512`) and returns
+/// the number of bytes transferred.
+pub fn read_sectors_async_poll_dmac(
+    state: &mut AsyncReadState,
+    dst: &mut [u32],
+) -> Result<usize, CdError> {
+    const LONGS_PER_SECTOR: usize = SECTOR_SIZE / 4;
+    if dst.len() < LONGS_PER_SECTOR {
+        return Err(CdError::InvalidArgument);
+    }
+    if !state.active || state.sectors_read >= state.total_sectors {
+        state.active = false;
+        return Ok(0);
+    }
+
+    let ready = sector_number_get(state.buf_num);
+    if ready == 0 {
+        return Ok(0);
+    }
+
+    let remaining_sectors = state.total_sectors - state.sectors_read;
+    let avail_sectors = (ready as u32).min(remaining_sectors);
+    let max_dst_sectors = (dst.len() / LONGS_PER_SECTOR) as u32;
+    let take_sectors = avail_sectors.min(max_dst_sectors);
+    if take_sectors == 0 {
+        return Ok(0);
+    }
+
+    let take_longs = (take_sectors as usize) * LONGS_PER_SECTOR;
+    transfer_data_dmac(0, state.buf_num, &mut dst[..take_longs])?;
+    state.sectors_read += take_sectors;
+    state.next_fad += take_sectors;
+    if state.sectors_read >= state.total_sectors {
+        state.active = false;
+    }
+
+    Ok((take_sectors as usize) * SECTOR_SIZE)
+}
+
+/// Aborts an active asynchronous read and clears its selector buffer cleanly.
+pub fn read_sectors_async_stop(state: &mut AsyncReadState) -> Result<(), CdError> {
+    state.active = false;
+    let _ = cdda_pause();
+    selector_reset(0, state.buf_num)
+}

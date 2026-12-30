@@ -843,3 +843,121 @@ pub fn draw_rect_border(x: usize, y: usize, w: usize, h: usize, thickness: usize
 pub fn clear_nbg0(color: Rgb1555) {
     fill_rect(0, 0, screen_width(), screen_height(), color);
 }
+
+/// Configures `NBG0` for double-buffered 512x256 RGB1555 video playback across
+/// VRAM bank pairs `A0+A1` and `B0+B1`, placing the Back Screen table safely past
+/// visible line 239 in `B1 + 0x1FC00`.
+pub fn setup_nbg0_double_buffer_rgb1555() {
+    set_back_table(VramBank::B1, 0x1FC00, false);
+    unsafe {
+        write_volatile((VramBank::B1.base_addr() + 0x1FC00) as *mut u16, Rgb1555::BLACK.0);
+    }
+
+    configure_bitmap(
+        Plane::Nbg0,
+        ColorCount::Rgb32768,
+        BitmapSize::Size512x256,
+        VramBank::A0,
+        0,
+    );
+    set_nbg0_scroll(0, 0);
+    set_nbg0_priority(4);
+    for reg in 0..8 {
+        set_sprite_priority(reg, 6);
+    }
+    set_bgon(BGON_NBG0);
+
+    let w = screen_width();
+    let h = screen_height();
+    for bank in [VramBank::A0, VramBank::B0] {
+        let base = bank.base_addr();
+        let pair = ((Rgb1555::BLACK.0 as u32) << 16) | (Rgb1555::BLACK.0 as u32);
+        let pairs = w / 2;
+        for py in 0..h {
+            let row = base + py * BITMAP_STRIDE * 2;
+            for px in 0..pairs {
+                unsafe { write_volatile((row + px * 4) as *mut u32, pair) };
+            }
+        }
+    }
+
+    set_nbg0_display_bank(VramBank::A0);
+}
+
+/// Switches `NBG0` to display from `VramBank::A0` (`A0+A1`) or `VramBank::B0` (`B0+B1`),
+/// opening the opposite bank pair completely (`0xFFFF`) for CPU/DMA writes.
+///
+/// Call at VBlank to avoid tearing.
+#[inline]
+pub fn set_nbg0_display_bank(front: VramBank) {
+    let bank = match front {
+        VramBank::B0 | VramBank::B1 => VramBank::B0,
+        _ => VramBank::A0,
+    };
+    write_reg(REG_MPOFN, (read_reg(REG_MPOFN) & 0xFFF8) | (bank as u16));
+    if bank == VramBank::A0 {
+        set_cycle_pattern(VramBank::A0, 0x4444, 0xFFFF);
+        set_cycle_pattern(VramBank::A1, 0x4444, 0xFFFF);
+        set_cycle_pattern(VramBank::B0, 0xFFFF, 0xFFFF);
+        set_cycle_pattern(VramBank::B1, 0xFFFF, 0xFFFF);
+    } else {
+        set_cycle_pattern(VramBank::A0, 0xFFFF, 0xFFFF);
+        set_cycle_pattern(VramBank::A1, 0xFFFF, 0xFFFF);
+        set_cycle_pattern(VramBank::B0, 0x4444, 0xFFFF);
+        set_cycle_pattern(VramBank::B1, 0x4444, 0xFFFF);
+    }
+}
+
+/// Copies a `width x height` RGB1555 rectangle from `src` (with row stride `src_stride`)
+/// into a 512x256 RGB1555 bitmap VRAM bank pair starting at `bank` (`A0` or `B0`).
+pub fn blit_rgb1555_rect_to_bank(
+    bank: VramBank,
+    dst_x: usize,
+    dst_y: usize,
+    width: usize,
+    height: usize,
+    src: &[u16],
+    src_stride: usize,
+) {
+    if width == 0 || height == 0 || src_stride < width {
+        return;
+    }
+    let max_h = height.min(256usize.saturating_sub(dst_y));
+    let max_w = width.min(BITMAP_STRIDE.saturating_sub(dst_x));
+    let base = bank.base_addr();
+    let aligned_u32 = (dst_x & 1) == 0
+        && (max_w & 1) == 0
+        && (src_stride & 1) == 0
+        && ((src.as_ptr() as usize) & 3) == 0;
+
+    if aligned_u32 {
+        let pairs = max_w / 2;
+        for y in 0..max_h {
+            let src_off = y * src_stride;
+            if src_off + max_w > src.len() {
+                break;
+            }
+            let src_row = unsafe { src.as_ptr().add(src_off) as *const u32 };
+            let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u32;
+            unsafe {
+                crate::cpu::dmac::transfer_u32(
+                    crate::cpu::dmac::Channel::Ch1,
+                    dst_row,
+                    src_row,
+                    pairs,
+                );
+            }
+        }
+    } else {
+        for y in 0..max_h {
+            let src_off = y * src_stride;
+            if src_off + max_w > src.len() {
+                break;
+            }
+            let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u16;
+            for x in 0..max_w {
+                unsafe { write_volatile(dst_row.add(x), src[src_off + x]) };
+            }
+        }
+    }
+}

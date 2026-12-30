@@ -17,7 +17,7 @@ pub struct FileEntry {
     pub name_len: u8,
     pub starting_fad: u32,
     pub size: u32,
-    pub sector_count: u16,
+    pub sector_count: u32,
 }
 
 impl FileEntry {
@@ -86,7 +86,7 @@ fn parse_entry(record: &[u8]) -> Option<FileEntry> {
     let is_dir = (record[25] & DIRENT_FLAG_DIRECTORY) != 0;
     let extent_lba = be32(record, 6);
     let size = be32(record, 14);
-    let sector_count = sectors_for_len(size) as u16;
+    let sector_count = sectors_for_len(size);
 
     let mut clean_len = id_len;
     if !is_dir && clean_len >= 2 && id[clean_len - 2] == b';' {
@@ -166,6 +166,29 @@ pub fn find(name: &str) -> Result<FileEntry, CdError> {
         .into_iter()
         .find(|e| eq_ignore_ascii_case(e.name_str(), name))
         .ok_or(CdError::NotFound)
+}
+
+/// Finds a file or directory by slash-separated path (ASCII case-insensitive).
+pub fn find_path(path: &str) -> Result<FileEntry, CdError> {
+    let mut entries = list_root()?;
+    let mut current: Option<FileEntry> = None;
+
+    for seg in path.split(|c| c == '/' || c == '\\').filter(|s| !s.is_empty()) {
+        if let Some(dir) = current {
+            if !dir.is_dir {
+                return Err(CdError::NotFound);
+            }
+            entries = list_dir(&dir)?;
+        }
+        let found = entries
+            .iter()
+            .copied()
+            .find(|e| eq_ignore_ascii_case(e.name_str(), seg))
+            .ok_or(CdError::NotFound)?;
+        current = Some(found);
+    }
+
+    current.ok_or(CdError::InvalidArgument)
 }
 
 /// Reads the full contents of a directory entry (must be a regular file).

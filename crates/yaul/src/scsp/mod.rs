@@ -1,6 +1,7 @@
 //! Sega Saturn SCSP sound hardware (`0x25A0_0000` Sound RAM / `0x25B0_0000` registers).
 
 pub mod m68k;
+pub mod stream;
 
 use crate::cpu::intc;
 use crate::smpc::{self, SmcCommand};
