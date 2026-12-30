@@ -49,6 +49,8 @@ const OPE: u8 = 0x02;
 const NPE: u8 = 0x20;
 const INTBACK_BREAK: u8 = 0x40;
 const INTBACK_CONT: u8 = 0x80;
+const INTBACK_DRAIN_LOOPS: u32 = 120_000;
+const INTBACK_BREAK_WAIT_LOOPS: u32 = 40_000;
 
 const OREG_BUF_LEN: usize = 288; // 32 bytes status + up to 256 bytes peripheral data (multitap-safe)
 
@@ -64,8 +66,8 @@ static mut PORT_INFOS: [peripheral::PortInfo; 2] =
     [peripheral::PortInfo::EMPTY, peripheral::PortInfo::EMPTY];
 
 /// Pauses asynchronous VBlank-OUT `INTBACK` commands, waits for any in-flight SMPC
-/// command to finish with interrupts left enabled, executes `f`, and restores the
-/// previous pause state.
+/// command (including multi-chunk `INTBACK` transfers) to finish with interrupts left
+/// enabled, executes `f`, and restores the previous pause state.
 pub fn with_intback_paused<F, R>(f: F) -> R
 where
     F: FnOnce() -> R,
@@ -74,7 +76,29 @@ where
     unsafe { write_volatile(&raw mut INTBACK_PAUSED, true) };
 
     unsafe {
-        while (read_volatile(SMPC_SF as *const u8) & 0x01) != 0 {}
+        let mut spins = 0u32;
+        while ((read_volatile(SMPC_SF as *const u8) & 0x01) != 0
+            || read_volatile(&raw const IN_FLIGHT))
+            && spins < INTBACK_DRAIN_LOOPS
+        {
+            crate::cpu::intc::nop();
+            spins += 1;
+        }
+
+        // If an INTBACK sequence remained mid-flight (e.g. aborted at VBlank-IN or stalled),
+        // force INTBACK_BREAK and wait briefly for SMPC_SF to clear so the caller starts clean.
+        if read_volatile(&raw const IN_FLIGHT) {
+            write_volatile(ireg(0) as *mut u8, INTBACK_BREAK);
+            write_volatile(&raw mut IN_FLIGHT, false);
+            write_volatile(&raw mut OREG_OFFSET, 0);
+            let mut wait_sf = 0u32;
+            while (read_volatile(SMPC_SF as *const u8) & 0x01) != 0
+                && wait_sf < INTBACK_BREAK_WAIT_LOOPS
+            {
+                crate::cpu::intc::nop();
+                wait_sf += 1;
+            }
+        }
     }
 
     let result = f();
@@ -189,9 +213,26 @@ extern "C" fn system_manager_isr() {
 }
 
 /// Processes newly collected SMPC data (if ready) and updates cached RTC and pad states.
+///
+/// When no new `INTBACK` packet has arrived since the last poll, edge-triggered pad states
+/// (`pressed` / `released`) and relative mouse deltas (`dx` / `dy`) are cleared while
+/// preserving held/connected states so button edges never fire more than once.
 pub fn poll() {
     let ready = unsafe { read_volatile(&raw const COLLECTION_COMPLETE) };
     if !ready {
+        unsafe {
+            for port in 0..2 {
+                (*(&raw mut PADS))[port].clear_edges();
+                for dev in (*(&raw mut PORT_INFOS))[port].devices.iter_mut() {
+                    if let peripheral::Peripheral::Mouse(m) = dev {
+                        m.dx = 0;
+                        m.dy = 0;
+                        m.x_overflow = false;
+                        m.y_overflow = false;
+                    }
+                }
+            }
+        }
         return;
     }
 

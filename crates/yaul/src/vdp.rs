@@ -5,13 +5,11 @@ use crate::{smpc, vdp1};
 use core::ptr::{read_volatile, write_volatile};
 
 static mut VBLANK_IN_COUNT: u32 = 0;
-static mut LAST_SYNCED_FRAME: u32 = 0;
 
 /// Installs SCU VBlank-IN and VBlank-OUT handlers and unmasks them.
 pub fn init() {
     unsafe {
         write_volatile(&raw mut VBLANK_IN_COUNT, 0);
-        write_volatile(&raw mut LAST_SYNCED_FRAME, 0);
     }
     ic::set_handler(Interrupt::VBlankIn, Some(vblank_in_isr));
     ic::set_handler(Interrupt::VBlankOut, Some(vblank_out_isr));
@@ -35,14 +33,16 @@ pub fn vblank_count() -> u32 {
     unsafe { read_volatile(&raw const VBLANK_IN_COUNT) }
 }
 
-/// Waits for the next SCU VBlank-IN interrupt, commits the optional VDP1 command list
+/// Waits for a fresh SCU VBlank-IN edge, commits the optional VDP1 command list
 /// via SCU DMA Level 0, starts VDP1 drawing, and polls decoded SMPC RTC/pad data.
+///
+/// Always waiting for a fresh VBlank-IN edge guarantees subsequent VDP1 DMA and VDP2
+/// bank flips happen inside vertical blanking even after >16.6ms decodes or CD loads.
 pub fn sync(cmd_list: Option<&mut vdp1::CmdList>) {
-    let last = unsafe { read_volatile(&raw const LAST_SYNCED_FRAME) };
+    let start = unsafe { read_volatile(&raw const VBLANK_IN_COUNT) };
     loop {
         let cur = unsafe { read_volatile(&raw const VBLANK_IN_COUNT) };
-        if cur != last {
-            unsafe { write_volatile(&raw mut LAST_SYNCED_FRAME, cur) };
+        if cur != start {
             break;
         }
     }

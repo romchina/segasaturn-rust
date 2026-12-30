@@ -550,9 +550,14 @@ impl SfmPlayer {
         if let (Some(a), Some(drv)) = (&mut self.audio, driver) {
             let _ = a.stop(drv);
         }
-        let _ = cd::read_sectors_async_stop(&mut self.cd_state);
-        unsafe {
-            lwram::dealloc(self.ring_ptr, self.ring_layout);
+        if self.cd_state.active {
+            let _ = cd::read_sectors_async_stop(&mut self.cd_state);
+        }
+        if !self.ring_ptr.is_null() {
+            unsafe {
+                lwram::dealloc(self.ring_ptr, self.ring_layout);
+            }
+            self.ring_ptr = core::ptr::null_mut();
         }
     }
 
@@ -661,6 +666,20 @@ impl SfmPlayer {
         let n = bytes.min(self.ring_len);
         self.ring_tail = (self.ring_tail + n) % RING_BUF_BYTES;
         self.ring_len -= n;
+    }
+}
+
+impl Drop for SfmPlayer {
+    fn drop(&mut self) {
+        if self.cd_state.active {
+            let _ = cd::read_sectors_async_stop(&mut self.cd_state);
+        }
+        if !self.ring_ptr.is_null() {
+            unsafe {
+                lwram::dealloc(self.ring_ptr, self.ring_layout);
+            }
+            self.ring_ptr = core::ptr::null_mut();
+        }
     }
 }
 

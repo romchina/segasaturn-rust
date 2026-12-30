@@ -48,4 +48,10 @@ impl DigitalPad {
         self.pressed = PadButtons(self.held.0 & !prev);
         self.released = PadButtons(prev & !self.held.0);
     }
+
+    #[inline(always)]
+    pub(crate) fn clear_edges(&mut self) {
+        self.pressed = PadButtons::NONE;
+        self.released = PadButtons::NONE;
+    }
 }
