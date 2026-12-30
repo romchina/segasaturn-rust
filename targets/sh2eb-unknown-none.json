@@ -1,0 +1,36 @@
+{
+  "arch": "mips",
+  "llvm-target": "mips-unknown-none",
+  "llvm-abiname": "o32",
+  "data-layout": "E-m:e-p:32:32-i8:8:8-i16:16:16-i32:32:32-i64:32:32-f32:32:32-f64:32:32-n32-S32",
+  "target-endian": "big",
+  "target-pointer-width": 32,
+  "target-c-int-width": 32,
+  "os": "none",
+  "env": "",
+  "vendor": "unknown",
+  "cpu": "generic",
+  "executables": true,
+  "linker-flavor": "gcc",
+  "linker": "sh2eb-linker-wrapper",
+  "panic-strategy": "abort",
+  "relocation-model": "static",
+  "max-atomic-width": 0,
+  "atomic-cas": false,
+  "emit-debug-gdb-scripts": false,
+  "eh-frame-header": false,
+  "exe-suffix": ".elf",
+  "pre-link-args": {
+    "gcc": [
+      "-m2",
+      "-mb",
+      "-nostdlib",
+      "-nostartfiles"
+    ]
+  },
+  "post-link-args": {
+    "gcc": [
+      "-lgcc"
+    ]
+  }
+}

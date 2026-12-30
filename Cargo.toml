@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/yaul",
+    "examples/yaul-showcase",
+    "examples/yaul-phase3",
+    "examples/yaul-phase4",
+    "examples/yaul-phase5",
+    "examples/yaul-phase6",
+    "examples/yaul-game",
+    "examples/yaul-parity",
+    "examples/vdp2-hello",
+]
+
+[profile.dev]
+opt-level = 1
+panic = "abort"
+
+[profile.release]
+opt-level = 2
+lto = false
+panic = "abort"
+codegen-units = 1

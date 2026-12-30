@@ -1,0 +1,59 @@
+/*
+ * Adapted from yaul-org/libyaul (libyaul/ip/ip.sx), MIT license.
+ * Original copyright (c) 2012-2019 Anders Montonen.
+ */
+
+.section ".system_id"
+.align 1
+
+.ascii "SEGA SEGASATURN "       ! Hardware identifier (16 bytes)
+.ascii "SEGA TP RUST-SH2"       ! Manufacturer ID (16 bytes)
+.ascii "T-00001G  "             ! Product ID (10 bytes)
+.ascii "V1.000"                 ! Version (6 bytes)
+.ascii "20261229"               ! Release date (8 bytes)
+.ascii "CD-1/1  "               ! Device information (8 bytes)
+.ascii "JTUE      "             ! Target area symbol(s) (10 bytes; includes J for JP BIOS)
+.ascii "      "                 ! Padding (6 bytes)
+.ascii "J               "       ! Compatible peripheral(s) (16 bytes)
+.ascii "RUST ON         "       ! Title line 1 (16 bytes)
+.ascii "SEGA SATURN     "       ! Title line 2 (16 bytes)
+.ascii "                "       ! Title line 3 (16 bytes)
+.ascii "                "       ! Title line 4 (16 bytes)
+.ascii "                "       ! Title line 5 (16 bytes)
+.ascii "                "       ! Title line 6 (16 bytes)
+.ascii "                "       ! Title line 7 (16 bytes; 112 bytes total)
+.long 0x00000000                ! Reserved
+.long 0x00000000                ! Reserved
+.long 0x00000000                ! Reserved
+.long 0x00000000                ! Reserved
+.long __ip_len                  ! IP size
+.long 0x060FFFFC                ! Stack-M
+.long 0x00000000                ! Reserved
+.long 0x06001E00                ! Stack-S
+.LC0:
+.long 0x06004000                ! 1st read address
+.long __first_read_size         ! 1st read size
+.long 0x00000000                ! Reserved
+.long 0x00000000                ! Reserved
+.incbin "blobs/sys_sec.bin"
+.incbin "blobs/sys_arej.bin"
+.incbin "blobs/sys_aret.bin"
+.incbin "blobs/sys_areu.bin"
+.incbin "blobs/sys_aree.bin"
+
+.text
+.align 1
+
+.incbin "blobs/sys_init.bin"
+
+        mov.l .LC1, r1
+        mov.l @r1, r1
+        jmp @r1
+        nop
+
+.align 2
+
+.LC1:
+.long .LC0
+
+.fill 256 ! Making IP.BIN bigger than 4K according to CD spec.

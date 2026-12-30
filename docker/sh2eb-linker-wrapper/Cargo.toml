@@ -1,0 +1,4 @@
+[package]
+name = "sh2eb-linker-wrapper"
+version = "0.1.0"
+edition = "2021"

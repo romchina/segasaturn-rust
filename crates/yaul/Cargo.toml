@@ -1,0 +1,11 @@
+[package]
+name = "yaul"
+version = "0.1.0"
+edition = "2024"
+description = "Pure-Rust #![no_std] Sega Saturn SDK modeled after libyaul"
+license = "MIT"
+repository = "https://github.com/romchina/segasaturn-rust"
+
+[features]
+default = ["global-allocator"]
+global-allocator = []

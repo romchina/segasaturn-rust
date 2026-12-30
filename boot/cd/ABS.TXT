@@ -1,0 +1,1 @@
+Rust on Sega Saturn (bare-metal SH-2 demo compiled via rustc_codegen_gcc).
