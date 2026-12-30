@@ -311,6 +311,54 @@ pub fn upload_waveform(ram_offset: u32, waveform: Waveform) -> WaveBank {
     }
 }
 
+/// Uploads raw signed 8-bit mono PCM samples (`1..=65534` bytes) into SCSP Sound RAM
+/// below [`DSP_RING_BASE`] (`0x070000`), appending a silent 16-bit guard word for
+/// glitch-free one-shot/looped termination. Returns `(WaveBank, pitch_word)`.
+pub fn upload_pcm8_signed(
+    ram_offset: u32,
+    sample_rate: u32,
+    pcm_s8: &[u8],
+) -> Result<(WaveBank, u16), crate::scsp::stream::StreamError> {
+    if pcm_s8.is_empty() || pcm_s8.len() > 65_534 {
+        return Err(crate::scsp::stream::StreamError::InvalidRingSize);
+    }
+    let start = (ram_offset as usize) & !1;
+    let padded_bytes = ((pcm_s8.len() + 1) & !1) + 2;
+    if start
+        .checked_add(padded_bytes)
+        .map_or(true, |end| end > DSP_RING_BASE as usize)
+    {
+        return Err(crate::scsp::stream::StreamError::OutOfSoundRam);
+    }
+
+    let mut dst = SOUND_RAM_BASE + start;
+    let mut i = 0usize;
+    while i < pcm_s8.len() {
+        let b0 = pcm_s8[i];
+        let b1 = if i + 1 < pcm_s8.len() {
+            pcm_s8[i + 1]
+        } else {
+            0x00
+        };
+        let word = ((b0 as u16) << 8) | (b1 as u16);
+        unsafe { write_volatile(dst as *mut u16, word) };
+        dst += 2;
+        i += 2;
+    }
+    // Silent 16-bit guard word at LEA for clean one-shot / loop termination.
+    unsafe { write_volatile(dst as *mut u16, 0x0000) };
+
+    let pitch = crate::fs::wav::sample_rate_to_pitch(sample_rate);
+    Ok((
+        WaveBank {
+            ram_offset: start as u32,
+            loop_samples: pcm_s8.len() as u16,
+            is_8bit: true,
+        },
+        pitch,
+    ))
+}
+
 #[inline(always)]
 fn read_mb_u16(offset: usize) -> u16 {
     scsp::ram_read_u16(MAILBOX_BASE + offset)

@@ -884,6 +884,65 @@ pub fn setup_nbg0_double_buffer_rgb1555() {
     set_nbg0_display_bank(VramBank::A0);
 }
 
+/// Returns the currently displayed `NBG0` bitmap bank pair (`VramBank::A0` or `VramBank::B0`).
+#[inline]
+pub fn nbg0_display_bank() -> VramBank {
+    match read_reg(REG_MPOFN) & 0x0007 {
+        2 | 3 => VramBank::B0,
+        _ => VramBank::A0,
+    }
+}
+
+/// Fills the visible `screen_width() x screen_height()` area of a 512x256 RGB1555
+/// `NBG0` bitmap bank pair (`VramBank::A0` or `VramBank::B0`) with `color`.
+pub fn clear_nbg0_bank(bank: VramBank, color: Rgb1555) {
+    let base = match bank {
+        VramBank::B0 | VramBank::B1 => VramBank::B0.base_addr(),
+        _ => VramBank::A0.base_addr(),
+    };
+    let w = screen_width();
+    let h = screen_height();
+    let pair = ((color.0 as u32) << 16) | (color.0 as u32);
+    let pairs = w / 2;
+    for py in 0..h {
+        let row = base + py * BITMAP_STRIDE * 2;
+        for px in 0..pairs {
+            unsafe { write_volatile((row + px * 4) as *mut u32, pair) };
+        }
+    }
+}
+
+/// Copies the visible `screen_width() x screen_height()` area of a 512x256 RGB1555
+/// `NBG0` bitmap bank pair from `src` to `dst` using 32-bit transfers.
+pub fn copy_nbg0_bank(dst: VramBank, src: VramBank) {
+    let dst_bank = match dst {
+        VramBank::B0 | VramBank::B1 => VramBank::B0,
+        _ => VramBank::A0,
+    };
+    let src_bank = match src {
+        VramBank::B0 | VramBank::B1 => VramBank::B0,
+        _ => VramBank::A0,
+    };
+    if dst_bank == src_bank {
+        return;
+    }
+    let dst_base = dst_bank.base_addr();
+    let src_base = src_bank.base_addr();
+    let pairs = screen_width() / 2;
+    let h = screen_height();
+    for py in 0..h {
+        let row_off = py * BITMAP_STRIDE * 2;
+        let dst_row = (dst_base + row_off) as *mut u32;
+        let src_row = (src_base + row_off) as *const u32;
+        for px in 0..pairs {
+            unsafe {
+                let word = read_volatile(src_row.add(px));
+                write_volatile(dst_row.add(px), word);
+            }
+        }
+    }
+}
+
 /// Switches `NBG0` to display from `VramBank::A0` (`A0+A1`) or `VramBank::B0` (`B0+B1`),
 /// opening the opposite bank pair completely (`0xFFFF`) for CPU/DMA writes.
 ///
@@ -957,6 +1016,64 @@ pub fn blit_rgb1555_rect_to_bank(
             let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u16;
             for x in 0..max_w {
                 unsafe { write_volatile(dst_row.add(x), src[src_off + x]) };
+            }
+        }
+    }
+}
+
+/// Copies a `width x height` packed big-endian RGB1555 byte buffer directly into a 512x256
+/// RGB1555 bitmap VRAM bank pair starting at `bank` (`A0` or `B0`).
+pub fn blit_rgb1555_bytes_to_bank(
+    bank: VramBank,
+    dst_x: usize,
+    dst_y: usize,
+    width: usize,
+    height: usize,
+    be_bytes: &[u8],
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let max_h = height.min(256usize.saturating_sub(dst_y));
+    let max_w = width.min(BITMAP_STRIDE.saturating_sub(dst_x));
+    let row_bytes = width * 2;
+    let base = match bank {
+        VramBank::B0 | VramBank::B1 => VramBank::B0.base_addr(),
+        _ => VramBank::A0.base_addr(),
+    };
+    let aligned_u32 = (dst_x & 1) == 0
+        && (max_w & 1) == 0
+        && (width & 1) == 0
+        && ((be_bytes.as_ptr() as usize) & 3) == 0;
+
+    if aligned_u32 {
+        let pairs = max_w / 2;
+        for y in 0..max_h {
+            let src_off = y * row_bytes;
+            if src_off + max_w * 2 > be_bytes.len() {
+                break;
+            }
+            let src_row = unsafe { be_bytes.as_ptr().add(src_off) as *const u32 };
+            let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u32;
+            unsafe {
+                crate::cpu::dmac::transfer_u32(
+                    crate::cpu::dmac::Channel::Ch1,
+                    dst_row,
+                    src_row,
+                    pairs,
+                );
+            }
+        }
+    } else {
+        for y in 0..max_h {
+            let src_off = y * row_bytes;
+            if src_off + max_w * 2 > be_bytes.len() {
+                break;
+            }
+            let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u16;
+            for x in 0..max_w {
+                let p = u16::from_be_bytes([be_bytes[src_off + x * 2], be_bytes[src_off + x * 2 + 1]]);
+                unsafe { write_volatile(dst_row.add(x), p) };
             }
         }
     }

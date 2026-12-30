@@ -155,6 +155,7 @@ pub struct SfmPlayer {
     cd_state: AsyncReadState,
     decoder: Box<CinepakDecoder>,
     canvas: Box<[u16]>,
+    canvas_stride: usize,
     ring_ptr: *mut u8,
     ring_layout: Layout,
     ring_head: usize,
@@ -169,6 +170,8 @@ pub struct SfmPlayer {
     pending_audio_off: usize,
     eos_reached: bool,
     finished: bool,
+    paused: bool,
+    pause_vblank: u32,
     frames_decoded: u32,
     video_underruns: u32,
     front_bank: VramBank,
@@ -181,9 +184,31 @@ pub struct SfmPlayer {
 }
 
 impl SfmPlayer {
-    /// Opens an `SFM1` stream starting at `start_fad`, allocates HWRAM canvas & LWRAM ring buffer,
-    /// begins async CD streaming, and prepares audio playback if the stream contains PCM.
+    /// Opens an `SFM1` stream starting at `start_fad`, centered on the current VDP2 screen.
     pub fn open(start_fad: u32, driver: Option<&mut SoundDriver>) -> Result<Self, SfmError> {
+        Self::open_internal(start_fad, None, driver)
+    }
+
+    /// Opens an `SFM1` stream starting at `start_fad`, blitting decoded frames to `(dst_x, dst_y)`
+    /// on `NBG0` without clearing pixels outside the video rectangle.
+    ///
+    /// Note: To preserve an underlying full-screen background across VDP2 double-buffer flips,
+    /// copy the background to both `VramBank::A0` and `VramBank::B0` via `vdp2::copy_nbg0_bank`
+    /// before calling `open_at`.
+    pub fn open_at(
+        start_fad: u32,
+        dst_x: usize,
+        dst_y: usize,
+        driver: Option<&mut SoundDriver>,
+    ) -> Result<Self, SfmError> {
+        Self::open_internal(start_fad, Some((dst_x, dst_y)), driver)
+    }
+
+    fn open_internal(
+        start_fad: u32,
+        pos_override: Option<(usize, usize)>,
+        driver: Option<&mut SoundDriver>,
+    ) -> Result<Self, SfmError> {
         let mut hdr_sector = [0u8; SECTOR_SIZE];
         cd::read_sector(start_fad, &mut hdr_sector)?;
         let header = SfmHeader::parse(&hdr_sector)?;
@@ -196,35 +221,60 @@ impl SfmPlayer {
             return Err(SfmError::OutOfMemory);
         }
 
-        let canvas = vec![0x8000u16; MAX_CANVAS_W * MAX_CANVAS_H].into_boxed_slice();
+        let canvas_stride = ((header.width as usize) + 3) & !3;
+        let canvas_h = ((header.height as usize) + 3) & !3;
+        let canvas = vec![0x8000u16; canvas_stride * canvas_h].into_boxed_slice();
 
         let data_sectors = header.total_sectors - 1;
-        let cd_state = cd::read_sectors_async_start(start_fad + 1, data_sectors)?;
+        let cd_state = match cd::read_sectors_async_start(start_fad + 1, data_sectors) {
+            Ok(st) => st,
+            Err(e) => {
+                unsafe { lwram::dealloc(ring_raw, ring_layout) };
+                return Err(SfmError::Cd(e));
+            }
+        };
 
         let audio = if header.has_audio() && driver.is_some() && !header.is_audio_16bit() {
-            Some(PcmStream::new(
+            match PcmStream::new(
                 DEFAULT_AUDIO_SLOT,
                 AUDIO_RAM_OFFSET,
                 DEFAULT_RING_SAMPLES,
                 header.audio_rate,
                 true,
-            )?)
+            ) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    let mut st = cd_state;
+                    let _ = cd::read_sectors_async_stop(&mut st);
+                    unsafe { lwram::dealloc(ring_raw, ring_layout) };
+                    return Err(SfmError::Stream(e));
+                }
+            }
         } else {
             None
         };
 
         let scratch_cap = (header.max_video_frame_bytes as usize).clamp(4096, 65_536);
-        let sw = vdp2::screen_width();
-        let sh = vdp2::screen_height();
-        let dst_x = sw.saturating_sub(header.width as usize) / 2;
-        let dst_y = sh.saturating_sub(header.height as usize) / 2;
+        let (dst_x, dst_y) = match pos_override {
+            Some((x, y)) => (x, y),
+            None => {
+                let sw = vdp2::screen_width();
+                let sh = vdp2::screen_height();
+                (
+                    sw.saturating_sub(header.width as usize) / 2,
+                    sh.saturating_sub(header.height as usize) / 2,
+                )
+            }
+        };
 
         let now = vdp::vblank_count();
+        let front_bank = vdp2::nbg0_display_bank();
         Ok(Self {
             header,
             cd_state,
             decoder: CinepakDecoder::new_boxed(),
             canvas,
+            canvas_stride,
             ring_ptr: ring_raw,
             ring_layout,
             ring_head: 0,
@@ -239,9 +289,11 @@ impl SfmPlayer {
             pending_audio_off: 0,
             eos_reached: false,
             finished: false,
+            paused: false,
+            pause_vblank: now,
             frames_decoded: 0,
             video_underruns: 0,
-            front_bank: VramBank::A0,
+            front_bank,
             has_pending_flip: false,
             start_vblank: now,
             last_frame_vblank: now,
@@ -254,6 +306,51 @@ impl SfmPlayer {
     /// Returns the parsed stream header.
     pub fn header(&self) -> &SfmHeader {
         &self.header
+    }
+
+    /// Returns the destination `(x, y)` coordinates where decoded frames are blitted on `NBG0`.
+    #[inline(always)]
+    pub const fn dst_pos(&self) -> (usize, usize) {
+        (self.dst_x, self.dst_y)
+    }
+
+    /// Returns the currently displayed `NBG0` VRAM bank tracked by this player.
+    #[inline(always)]
+    pub const fn front_bank(&self) -> VramBank {
+        self.front_bank
+    }
+
+    /// Returns `true` if playback is currently paused.
+    #[inline(always)]
+    pub const fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Pauses playback cleanly, silencing SCSP audio and freezing frame pacing.
+    pub fn pause(&mut self, driver: Option<&mut SoundDriver>) {
+        if self.paused || self.finished {
+            return;
+        }
+        self.paused = true;
+        self.pause_vblank = vdp::vblank_count();
+        if let Some(a) = &mut self.audio {
+            if let Some(drv) = driver {
+                let _ = a.stop(drv);
+            }
+            a.reset();
+            self.audio_started = false;
+        }
+    }
+
+    /// Resumes playback after [`pause`], compensating the VBlank clock for time spent paused.
+    pub fn resume(&mut self, _driver: Option<&mut SoundDriver>) {
+        if !self.paused {
+            return;
+        }
+        let paused_vb = vdp::vblank_count().wrapping_sub(self.pause_vblank);
+        self.start_vblank = self.start_vblank.wrapping_add(paused_vb);
+        self.last_frame_vblank = self.last_frame_vblank.wrapping_add(paused_vb);
+        self.paused = false;
     }
 
     /// Returns live streaming telemetry.
@@ -295,7 +392,7 @@ impl SfmPlayer {
     /// Returns `Ok(true)` when a new video frame was decoded into the inactive VDP2 bank
     /// (to be flipped at the next VBlank via [`commit_flip_at_vblank`]).
     pub fn step(&mut self, mut driver: Option<&mut SoundDriver>) -> Result<bool, SfmError> {
-        if self.finished {
+        if self.finished || self.paused {
             return Ok(false);
         }
 
@@ -415,7 +512,7 @@ impl SfmPlayer {
             &mut self.canvas,
             self.header.width as usize,
             self.header.height as usize,
-            MAX_CANVAS_W,
+            self.canvas_stride,
         )?;
 
         // Blit decoded frame into the inactive VDP2 VRAM bank pair.
@@ -431,7 +528,7 @@ impl SfmPlayer {
             self.header.width as usize,
             self.header.height as usize,
             &self.canvas,
-            MAX_CANVAS_W,
+            self.canvas_stride,
         );
 
         self.frames_decoded += 1;

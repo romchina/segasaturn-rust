@@ -175,6 +175,14 @@ impl VramPartitions {
     }
 }
 
+/// Saved allocation bookmark returned by [`VramAllocator::mark`] for scene-scoped resets.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct VramMark {
+    cursor: usize,
+    gouraud_cursor: usize,
+    clut_cursor: usize,
+}
+
 /// Bump allocator managing VDP1 VRAM after the command table region (`0x25C0_8000`..`0x25C8_0000`),
 /// or separate texture, Gouraud, and CLUT partitions via [`VramAllocator::from_partitions`].
 pub struct VramAllocator {
@@ -294,6 +302,81 @@ impl VramAllocator {
             width,
             height,
         }
+    }
+
+    /// Uploads raw big-endian 16-bit RGB1555 pixel bytes (`width` multiple of 8) into VDP1 VRAM.
+    pub fn upload_rgb1555_bytes(
+        &mut self,
+        width: u16,
+        height: u16,
+        be_bytes: &[u8],
+    ) -> TextureHandle {
+        assert!((width & 7) == 0 && width > 0 && height > 0);
+        let expected = (width as usize) * (height as usize) * 2;
+        assert_eq!(be_bytes.len(), expected);
+
+        let offset = self.alloc_texture_aligned(expected, 32);
+        let dst = VDP1_VRAM_BASE + offset;
+        let src_addr = be_bytes.as_ptr() as usize;
+        if (src_addr & 3) == 0 && (expected & 3) == 0 {
+            dma::transfer_blocking(Level::Level0, dst, src_addr, expected);
+        } else {
+            let mut i = 0usize;
+            while i + 1 < expected {
+                let word = ((be_bytes[i] as u16) << 8) | (be_bytes[i + 1] as u16);
+                unsafe { write_volatile((dst + i) as *mut u16, word) };
+                i += 2;
+            }
+        }
+
+        TextureHandle {
+            vram_offset: offset,
+            width,
+            height,
+        }
+    }
+
+    /// Captures the current allocator cursors so scene-scoped assets can be discarded cleanly
+    /// via [`VramAllocator::restore`].
+    #[inline(always)]
+    pub const fn mark(&self) -> VramMark {
+        VramMark {
+            cursor: self.cursor,
+            gouraud_cursor: self.gouraud_cursor,
+            clut_cursor: self.clut_cursor,
+        }
+    }
+
+    /// Rewinds the allocator to a bookmark previously returned by [`VramAllocator::mark`].
+    ///
+    /// Callers should ensure VDP1 is no longer rendering commands referencing textures above `mark`.
+    #[inline]
+    pub fn restore(&mut self, mark: VramMark) {
+        if mark.cursor >= self.tex_base && mark.cursor <= self.tex_end {
+            self.cursor = mark.cursor;
+        }
+        if self.partitioned {
+            if mark.gouraud_cursor >= self.gouraud_base && mark.gouraud_cursor <= self.gouraud_end {
+                self.gouraud_cursor = mark.gouraud_cursor;
+            }
+            if mark.clut_cursor >= self.clut_base && mark.clut_cursor <= self.clut_end {
+                self.clut_cursor = mark.clut_cursor;
+            }
+        }
+    }
+
+    /// Resets all allocation cursors back to their initial bases.
+    #[inline]
+    pub fn reset(&mut self) {
+        self.cursor = self.tex_base;
+        self.gouraud_cursor = self.gouraud_base;
+        self.clut_cursor = self.clut_base;
+    }
+
+    /// Returns the remaining unallocated bytes in the texture region.
+    #[inline(always)]
+    pub const fn free_texture_bytes(&self) -> usize {
+        self.tex_end.saturating_sub(self.cursor)
     }
 
     /// Uploads a 4-vertex Gouraud shading table (`[A, B, C, D]`) into VDP1 VRAM.

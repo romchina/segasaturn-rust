@@ -62,8 +62,9 @@ sh2eb-elf-gcc -m2 -mb -nostdlib -nostartfiles \
 
 echo "[5/5] Packaging ISO9660 + MODE1/2352 BIN/CUE..."
 cp "${SDK_DIR}/boot/cd/ABS.TXT" "${SDK_DIR}/boot/cd/BIB.TXT" "${SDK_DIR}/boot/cd/CPY.TXT" "${STAGE_CD}/"
+ISO_SRCS=("${STAGE_CD}")
 if [ -d "${CD_SRC_DIR}" ]; then
-  cp -r "${CD_SRC_DIR}/." "${STAGE_CD}/"
+  ISO_SRCS+=("${CD_SRC_DIR}")
 fi
 rm -f "${OUT_DIR}/${BIN_NAME}.iso" "${OUT_DIR}/${BIN_NAME}.bin" "${OUT_DIR}/${BIN_NAME}.cue"
 
@@ -83,7 +84,7 @@ xorriso -as mkisofs \
   -copyright "CPY.TXT" \
   -generic-boot "${OUT_DIR}/IP.BIN" \
   -o "${OUT_DIR}/${BIN_NAME}.iso" \
-  "${STAGE_CD}"
+  "${ISO_SRCS[@]}"
 
 if [ "${SKIP_BIN2352}" = "0" ]; then
   python3 /usr/local/bin/iso2bin2352.py "${OUT_DIR}/${BIN_NAME}.iso" "${OUT_DIR}/${BIN_NAME}.bin" "${OUT_DIR}/${BIN_NAME}.cue"
