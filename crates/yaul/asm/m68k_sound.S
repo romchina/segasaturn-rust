@@ -9,6 +9,7 @@
  *   0x000000..0x0003FF : Vector table (SSP = 0x00000FF0, PC = _start)
  *   0x000400..0x000BFF : Driver code + DSP MPRO/preset tables
  *   0x001000..0x00107F : Shared SH-2 <-> M68K mailbox (%a5)
+ *   0x001080..0x0010BF : 32-word SCSP slot word-0 (KYONB/flags) shadow table
  *   0x010000..0x06FFFF : PCM waveform RAM
  *   0x070000..0x07FFFF : SCSP DSP 64 KiB stereo delay ring buffer
  */
@@ -59,6 +60,7 @@ _vectors:
 .equ MB_W11_MIX,      0x56
 .equ MB_PARAM0,       0x58
 .equ MB_W10_DSP,      0x5A
+.equ MB_W0_SHADOW,    0x80      /* 32-word shadow table (0x001080..0x0010BF) */
 
 /* SCSP register offsets relative to %a6 (0x00100000) */
 .equ SCSP_SLOT14_W11, 0x01D6
@@ -112,24 +114,39 @@ _start:
     move.w  #0x0000, SCSP_SCIEB(%a6)
     move.w  #0x07FF, SCSP_SCIRE(%a6)
 
-    /* Key off all 32 slots. */
-    movea.l %a6, %a0
-    moveq   #31, %d7
-.Linit_slots:
-    move.w  #0x0000, (%a0)
-    adda.w  #0x20, %a0
-    dbra    %d7, .Linit_slots
-    bsr     _do_kyonex
-
-    /* Enable 4 Mbit (512 KiB) Sound DRAM and set master volume 15. */
-    move.w  #0x020F, SCSP_MVOL(%a6)
-
-    /* Clear mailbox region 0x1000..0x107E (64 words). */
+    /* Clear mailbox (0x1000..0x107E, 64 words) and W0 shadow table (0x1080..0x10BE, 32 words). */
     movea.l %a5, %a0
-    moveq   #63, %d7
+    moveq   #95, %d7
 .Lclear_mb:
     clr.w   (%a0)+
     dbra    %d7, .Lclear_mb
+
+    /* Clear all 12 words (0x00..0x16) of all 32 SCSP slots using pure write cycles
+     * (avoiding MC68000 CLR dummy reads on SCSP I/O), set TL=0xFF, and key off. */
+    movea.l %a6, %a0
+    moveq   #0, %d0
+    move.w  #0x00FF, %d1
+    moveq   #31, %d7
+.Linit_slots:
+    move.w  %d0, 0x00(%a0)
+    move.w  %d0, 0x02(%a0)
+    move.w  %d0, 0x04(%a0)
+    move.w  %d0, 0x06(%a0)
+    move.w  %d0, 0x08(%a0)
+    move.w  %d0, 0x0A(%a0)
+    move.w  %d1, 0x0C(%a0)
+    move.w  %d0, 0x0E(%a0)
+    move.w  %d0, 0x10(%a0)
+    move.w  %d0, 0x12(%a0)
+    move.w  %d0, 0x14(%a0)
+    move.w  %d0, 0x16(%a0)
+    adda.w  #0x20, %a0
+    dbra    %d7, .Linit_slots
+    bsr     _do_kyonex
+    bsr     _wait_one_sample
+
+    /* Enable 4 Mbit (512 KiB) Sound DRAM and set master volume 15. */
+    move.w  #0x020F, SCSP_MVOL(%a6)
 
     /* Initialize SCSP Hardware DSP: clear ring buffer, load MPRO[0..23], then clear MPRO[24..127]
      * so the final write lands on 0x0BFE (MPRO[127] word 3), committing microcode on SSF. */
@@ -143,9 +160,10 @@ _start:
     move.w  (%a1)+, (%a0)+
     dbra    %d7, .Lload_mpro
 
+    moveq   #0, %d0
     move.w  #415, %d7           /* Remaining 104 steps * 4 words = 416 words (0x08C0..0x0BFE) */
 .Lclear_mpro:
-    clr.w   (%a0)+
+    move.w  %d0, (%a0)+
     dbra    %d7, .Lclear_mpro
 
     /* Load preset 0 (OFF, wet = 0) so DSP runs silently until enabled. */
@@ -246,30 +264,43 @@ _start:
     andi.w  #0x001F, %d4
     move.w  %d4, %d0
     lsl.w   #5, %d0
-    lea     0(%a6, %d0.w), %a0
+    lea     0(%a6, %d0.w), %a0      /* %a0 = SCSP slot base */
+    move.w  %d4, %d0
+    add.w   %d0, %d0
+    lea     MB_W0_SHADOW(%a5), %a1
+    adda.w  %d0, %a1                /* %a1 = &W0_shadow[slot] */
 
-    /* Key off target slot first and wait one sample period for clean retrigger. */
-    andi.w  #0x07FF, (%a0)
+    /* Silence and key off target slot first (pure writes, zero SCSP slot reads),
+     * then wait one sample period for clean retrigger. */
+    moveq   #0, %d0
+    move.w  %d0, 0x16(%a0)
+    move.w  %d0, 0x14(%a0)
+    move.w  #0x00FF, 0x0C(%a0)
+    move.w  %d0, (%a0)
+    move.w  %d0, (%a1)
     bsr     _do_kyonex
     bsr     _wait_one_sample
 
+    moveq   #0, %d0
     move.w  MB_W1_SA_LO(%a5), 0x02(%a0)
     move.w  MB_W2_LSA(%a5),   0x04(%a0)
     move.w  MB_W3_LEA(%a5),   0x06(%a0)
     move.w  MB_W4_ENV1(%a5),  0x08(%a0)
     move.w  MB_W5_ENV2(%a5),  0x0A(%a0)
     move.w  MB_W6_TL(%a5),    0x0C(%a0)
-    clr.w   0x0E(%a0)
+    move.w  %d0,              0x0E(%a0)
     move.w  MB_W8_PITCH(%a5), 0x10(%a0)
-    clr.w   0x12(%a0)
+    move.w  %d0,              0x12(%a0)
     move.w  MB_W10_DSP(%a5),  0x14(%a0)
     move.w  MB_W11_MIX(%a5),  0x16(%a0)
 
     move.w  MB_W0_FLAGS(%a5), %d0
     andi.w  #0x07FF, %d0
     ori.w   #0x0800, %d0        /* KYONB = 1 */
-    move.w  %d0, (%a0)
+    move.w  %d0, (%a1)          /* shadow[slot] = W0 */
+    move.w  %d0, (%a0)          /* SCSP slot W0 */
     bsr     _do_kyonex
+    bsr     _wait_one_sample
 
     cmpi.w  #16, %d4
     bhs.s   .Lplay_poll
@@ -285,10 +316,20 @@ _start:
     andi.w  #0x001F, %d4
     move.w  %d4, %d0
     lsl.w   #5, %d0
-    lea     0(%a6, %d0.w), %a0
+    lea     0(%a6, %d0.w), %a0      /* %a0 = SCSP slot base */
+    move.w  %d4, %d0
+    add.w   %d0, %d0
+    lea     MB_W0_SHADOW(%a5), %a1
+    adda.w  %d0, %a1                /* %a1 = &W0_shadow[slot] */
 
-    andi.w  #0x07FF, (%a0)
+    moveq   #0, %d0
+    move.w  %d0, 0x16(%a0)
+    move.w  %d0, 0x14(%a0)
+    move.w  #0x00FF, 0x0C(%a0)
+    move.w  %d0, (%a0)
+    move.w  %d0, (%a1)
     bsr     _do_kyonex
+    bsr     _wait_one_sample
 
     cmpi.w  #16, %d4
     bhs.s   .Lstop_poll
@@ -302,12 +343,27 @@ _start:
 
 .Lop_stop_all:
     movea.l %a6, %a0
+    lea     MB_W0_SHADOW(%a5), %a1
+    moveq   #0, %d0
+    move.w  #0x00FF, %d1
     moveq   #31, %d7
 .Lstop_all_loop:
-    andi.w  #0x07FF, (%a0)
+    move.w  %d0, 0x16(%a0)
+    move.w  %d0, 0x14(%a0)
+    move.w  %d1, 0x0C(%a0)
+    move.w  %d0, (%a0)
+    move.w  %d0, (%a1)+
     adda.w  #0x20, %a0
     dbra    %d7, .Lstop_all_loop
-    bsr     _do_kyonex
+    move.w  #0x1000, (%a6)      /* KYONEX = 1, KYONB = 0 across all 32 slots */
+    bsr     _wait_one_sample
+    /* Preserve DSP wet return on slots 14..15 when DSP is enabled (DISDL stays 0). */
+    tst.w   MB_DSP_PRESET(%a5)
+    beq.s   .Lstop_all_done
+    move.w  MB_DSP_WET_LVL(%a5), %d1
+    andi.w  #0x0007, %d1
+    bsr     _set_dsp_return
+.Lstop_all_done:
     clr.w   MB_ACTIVE_MASK(%a5)
     bsr     _poll_slot_cas
     bra     .Lcmd_done
@@ -384,10 +440,10 @@ _apply_dsp_preset:
     move.w  (%a0)+, SCSP_MADRS+6(%a6)
     move.w  (%a0)+, SCSP_MADRS+8(%a6)
     move.w  (%a0)+, SCSP_MADRS+10(%a6)
-    clr.w   0x0BFE(%a6)         /* Touch MPRO[127] word 3 to re-commit DSP state on SSF */
+    move.w  #0x0000, 0x0BFE(%a6) /* Touch MPRO[127] word 3 to re-commit DSP state on SSF */
 
     tst.w   MB_DSP_PRESET(%a5)
-    bne.s   .Ldsp_enable
+    bne.s   _set_dsp_return
 
     move.w  #0x0000, SCSP_SLOT14_W11(%a6)
     move.w  #0x0000, SCSP_SLOT15_W11(%a6)
@@ -399,7 +455,7 @@ _apply_dsp_preset:
     clr.w   MB_DSP_RING_NZ(%a5)
     rts
 
-.Ldsp_enable:
+_set_dsp_return:
     lsl.w   #5, %d1             /* EFSDL[7:5] */
     move.w  %d1, %d0
     ori.w   #0x001F, %d0        /* EFPAN = 0x1F (full left) */
@@ -451,10 +507,9 @@ _probe_dsp_ring:
 .Lrm_done:
     rts
 
-/* Trigger KYONEX across all 32 slots via slot 0 word 0 bit 12. */
+/* Trigger KYONEX across all 32 slots via slot 0 word 0 bit 12 using W0 shadow (zero reads). */
 _do_kyonex:
-    move.w  (%a6), %d0
-    andi.w  #0x0FFF, %d0
+    move.w  MB_W0_SHADOW(%a5), %d0
     ori.w   #0x1000, %d0
     move.w  %d0, (%a6)
     rts
@@ -472,7 +527,8 @@ _wait_one_sample:
     rts
 
 /* Poll MSLC/CA for slots 0..7 and publish 4-bit CA words to mailbox.
- * Wait one 44.1 kHz sample after writing MSLC so the SCSP hardware / Mednafen latches CA. */
+ * Wait two 44.1 kHz sample IRQs after writing MSLC so real YMF292-F hardware completes
+ * at least one full 32-slot pass before reading back CA, then park MSLC back on slot 0. */
 _poll_slot_cas:
     lea     MB_SLOT_CA(%a5), %a1
     moveq   #0, %d1
@@ -481,6 +537,7 @@ _poll_slot_cas:
     move.w  %d1, SCSP_MSLC_CA(%a6)
     move.w  %d1, -(%sp)
     bsr.s   _wait_one_sample
+    bsr.s   _wait_one_sample
     move.w  (%sp)+, %d1
     move.w  SCSP_MSLC_CA(%a6), %d0
     lsr.w   #7, %d0
@@ -488,6 +545,7 @@ _poll_slot_cas:
     move.w  %d0, (%a1)+
     add.w   #0x0800, %d1
     dbra    %d7, .Lpoll_ca_loop
+    move.w  #0x0000, SCSP_MSLC_CA(%a6)
     rts
 
 /*

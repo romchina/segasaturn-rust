@@ -120,7 +120,9 @@ impl PcmStream {
             .with_pan(pan)
             .with_looped(true);
         driver.play_voice(self.slot, &cfg)?;
-        self.last_ca = driver.slot_ca(self.slot) % self.ca_blocks;
+        // A freshly keyed-on voice always begins at sample 0 (CA = 0); do not inherit a
+        // possibly stale CA from a prior clip on this slot.
+        self.last_ca = 0;
         self.played_blocks = 0;
         self.playing = true;
         Ok(())
@@ -139,7 +141,8 @@ impl PcmStream {
         }
         let ca = driver.slot_ca(self.slot) % self.ca_blocks;
         let delta = (ca + self.ca_blocks - self.last_ca) % self.ca_blocks;
-        if delta != 0 {
+        // Ignore zero progress or impossible backwards/wraparound jumps (> half the ring in one tick).
+        if delta != 0 && delta <= (self.ca_blocks / 2) {
             self.played_blocks = self.played_blocks.wrapping_add(delta as u32);
             self.last_ca = ca;
             if self.played_samples_coarse() > self.total_written {
@@ -148,12 +151,17 @@ impl PcmStream {
         }
     }
 
+    /// Coarse upper-bound count of unplayed samples currently queued in the SCSP ring buffer.
+    #[inline(always)]
+    pub fn in_flight_samples(&self) -> u32 {
+        self.total_written.saturating_sub(self.played_samples_coarse())
+    }
+
     /// Number of samples that can safely be appended right now without touching the active
     /// playback block (maintains a 1-block `CA_BLOCK_SAMPLES` safety margin).
     pub fn free_samples(&self) -> usize {
         let max_buffered = (self.ring_samples as u32).saturating_sub(CA_BLOCK_SAMPLES as u32);
-        let in_flight = self.total_written.saturating_sub(self.played_samples_coarse());
-        max_buffered.saturating_sub(in_flight) as usize
+        max_buffered.saturating_sub(self.in_flight_samples()) as usize
     }
 
     /// Appends signed 8-bit mono PCM bytes to the ring buffer (16-bit big-endian Sound RAM writes).

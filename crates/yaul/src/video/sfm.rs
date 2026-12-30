@@ -31,6 +31,7 @@ const MAX_CANVAS_W: usize = 320;
 const MAX_CANVAS_H: usize = 240;
 const AUDIO_RAM_OFFSET: u32 = 0x0002_0000;
 const AUDIO_PREROLL_BYTES: usize = 11_024;
+const AUDIO_LOW_WATER_SAMPLES: u32 = 8_192; // Keep >= 2 CA blocks (~0.37s @ 22050 Hz) queued
 const DEFAULT_AUDIO_SLOT: u8 = 0;
 
 /// Parsed 2048-byte big-endian `SFM1` stream header (sector 0).
@@ -458,7 +459,14 @@ impl SfmPlayer {
         }
 
         // Wait until first frame is ready or scheduled time has arrived.
-        if self.frames_decoded > 0 && target_frame < (self.frames_decoded as u64) {
+        // If SCSP audio buffer dips below low-water (e.g. NTSC 59.826 Hz drift on long clips),
+        // unlock the next video frame early so the interleaved audio packet behind it feeds SCSP
+        // before an underrun can occur.
+        let audio_needs_data = self
+            .audio
+            .as_ref()
+            .is_some_and(|a| self.audio_started && a.in_flight_samples() < AUDIO_LOW_WATER_SAMPLES);
+        if self.frames_decoded > 0 && target_frame < (self.frames_decoded as u64) && !audio_needs_data {
             return Ok(false);
         }
 
