@@ -153,13 +153,96 @@ fn read_chunk(reader: &mut impl Read, buf: &mut [u8; SECTOR_USER_SIZE]) -> io::R
     Ok(filled)
 }
 
-fn run(input_iso: &str, output_bin: &str, output_cue: &str) -> io::Result<usize> {
+fn format_msf(sector_index: usize) -> String {
+    let frames = sector_index % 75;
+    let total_seconds = sector_index / 75;
+    let seconds = total_seconds % 60;
+    let minutes = total_seconds / 60;
+    format!("{minutes:02}:{seconds:02}:{frames:02}")
+}
+
+fn read_audio_pcm(path: &Path) -> io::Result<Vec<u8>> {
+    let data = std::fs::read(path)?;
+    let is_wav = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if !is_wav {
+        return Ok(data);
+    }
+    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Invalid RIFF WAVE header in {}", path.display()),
+        ));
+    }
+    let mut pos = 12usize;
+    let mut fmt: Option<(u16, u16, u32, u16)> = None;
+    let mut pcm: Option<&[u8]> = None;
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]])
+            as usize;
+        let start = pos + 8;
+        let Some(end) = start.checked_add(size) else {
+            break;
+        };
+        if end > data.len() {
+            break;
+        }
+        if id == b"fmt " && size >= 16 {
+            let afmt = u16::from_le_bytes([data[start], data[start + 1]]);
+            let ch = u16::from_le_bytes([data[start + 2], data[start + 3]]);
+            let rate = u32::from_le_bytes([
+                data[start + 4],
+                data[start + 5],
+                data[start + 6],
+                data[start + 7],
+            ]);
+            let bits = u16::from_le_bytes([data[start + 14], data[start + 15]]);
+            fmt = Some((afmt, ch, rate, bits));
+        } else if id == b"data" {
+            pcm = Some(&data[start..end]);
+        }
+        pos = end + (size & 1);
+    }
+    let Some((afmt, ch, rate, bits)) = fmt else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Missing fmt chunk in {}", path.display()),
+        ));
+    };
+    let Some(pcm_bytes) = pcm else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Missing data chunk in {}", path.display()),
+        ));
+    };
+    if afmt != 1 || ch != 2 || rate != 44100 || bits != 16 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "WAV {} must be 44100Hz 16-bit stereo PCM (got fmt={afmt}, ch={ch}, rate={rate}, bits={bits})",
+                path.display()
+            ),
+        ));
+    }
+    Ok(pcm_bytes.to_vec())
+}
+
+fn run(
+    input_iso: &str,
+    output_bin: &str,
+    output_cue: &str,
+    audio_tracks: &[String],
+) -> io::Result<usize> {
     let tables = Tables::build();
     let mut fin = BufReader::with_capacity(1 << 20, File::open(input_iso)?);
     let mut fout = BufWriter::with_capacity(1 << 20, File::create(output_bin)?);
 
     let mut in_buf = [0u8; SECTOR_USER_SIZE];
     let mut out_buf = [0u8; SECTOR_RAW_SIZE];
+    let zero_sector = [0u8; SECTOR_RAW_SIZE];
     let mut sector_count = 0usize;
 
     loop {
@@ -171,26 +254,96 @@ fn run(input_iso: &str, output_bin: &str, output_cue: &str) -> io::Result<usize>
         fout.write_all(&out_buf)?;
         sector_count += 1;
     }
-    fout.flush()?;
 
     let bin_basename = Path::new(output_bin)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(output_bin);
-    let cue_text = format!(
+    let mut cue_text = format!(
         "FILE \"{bin_basename}\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
     );
+
+    let min_audio_sectors = 300usize;
+    for (i, audio_path) in audio_tracks.iter().enumerate() {
+        let track_num = i + 2;
+        if track_num > 99 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CD-DA track count exceeds Red Book maximum of 99",
+            ));
+        }
+        let pcm = read_audio_pcm(Path::new(audio_path))?;
+        let pregap_start = sector_count;
+        for _ in 0..PREGAP_FRAMES {
+            fout.write_all(&zero_sector)?;
+        }
+        sector_count += PREGAP_FRAMES;
+        let track_start = sector_count;
+
+        let n_sectors = ((pcm.len() + SECTOR_RAW_SIZE - 1) / SECTOR_RAW_SIZE).max(min_audio_sectors);
+        fout.write_all(&pcm)?;
+        let pad = n_sectors * SECTOR_RAW_SIZE - pcm.len();
+        if pad > 0 {
+            let mut rem = pad;
+            while rem > 0 {
+                let take = rem.min(zero_sector.len());
+                fout.write_all(&zero_sector[..take])?;
+                rem -= take;
+            }
+        }
+        sector_count += n_sectors;
+
+        cue_text.push_str(&format!(
+            "  TRACK {track_num:02} AUDIO\n    INDEX 00 {}\n    INDEX 01 {}\n",
+            format_msf(pregap_start),
+            format_msf(track_start)
+        ));
+    }
+
+    fout.flush()?;
     std::fs::write(output_cue, cue_text.as_bytes())?;
     Ok(sector_count)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
-    if args.len() != 4 {
-        eprintln!("Usage: {} <input.iso> <output.bin> <output.cue>", args[0]);
+    if args.len() < 4 {
+        eprintln!(
+            "Usage: {} <input.iso> <output.bin> <output.cue> [--audio-dir <dir>] [track02.wav ...]",
+            args[0]
+        );
         return ExitCode::FAILURE;
     }
-    match run(&args[1], &args[2], &args[3]) {
+    let mut audio_tracks: Vec<String> = Vec::new();
+    let mut i = 4usize;
+    while i < args.len() {
+        if args[i] == "--audio-dir" && i + 1 < args.len() {
+            let dir = Path::new(&args[i + 1]);
+            let mut found = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let ok = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            e.eq_ignore_ascii_case("wav")
+                                || e.eq_ignore_ascii_case("raw")
+                                || e.eq_ignore_ascii_case("pcm")
+                        });
+                        if ok {
+                            found.push(p.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+            }
+            found.sort();
+            audio_tracks.extend(found);
+            i += 2;
+        } else {
+            audio_tracks.push(args[i].clone());
+            i += 1;
+        }
+    }
+    match run(&args[1], &args[2], &args[3], &audio_tracks) {
         Ok(sectors) => {
             println!("Converted {sectors} sectors -> {}", args[2]);
             ExitCode::SUCCESS

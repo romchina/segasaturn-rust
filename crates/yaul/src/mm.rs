@@ -544,4 +544,68 @@ pub mod lwram {
         }
         ALLOCATOR.stats()
     }
+
+    /// Owned, 4-byte-aligned byte buffer allocated from Low Work RAM (`0x0020_0000..0x0030_0000`).
+    pub struct LwramBuf {
+        ptr: *mut u8,
+        len: usize,
+        layout: Layout,
+    }
+
+    impl LwramBuf {
+        /// Allocates a zero-initialized `len`-byte buffer from LWRAM aligned to 4 bytes.
+        pub fn new_zeroed(len: usize) -> Option<Self> {
+            if len == 0 {
+                return None;
+            }
+            let layout = Layout::from_size_align(len, 4).ok()?;
+            let ptr = alloc(layout);
+            if ptr.is_null() {
+                return None;
+            }
+            unsafe {
+                core::ptr::write_bytes(ptr, 0, len);
+            }
+            Some(Self { ptr, len, layout })
+        }
+
+        #[inline(always)]
+        pub fn as_slice(&self) -> &[u8] {
+            unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+        }
+
+        #[inline(always)]
+        pub fn as_mut_slice(&mut self) -> &mut [u8] {
+            unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+        }
+
+        #[inline(always)]
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        #[inline(always)]
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+
+        #[inline(always)]
+        pub fn as_ptr(&self) -> *const u8 {
+            self.ptr
+        }
+
+        #[inline(always)]
+        pub fn as_mut_ptr(&mut self) -> *mut u8 {
+            self.ptr
+        }
+    }
+
+    impl Drop for LwramBuf {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() {
+                unsafe { dealloc(self.ptr, self.layout) };
+                self.ptr = core::ptr::null_mut();
+            }
+        }
+    }
 }

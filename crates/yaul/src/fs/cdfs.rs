@@ -211,3 +211,71 @@ pub fn read_file(name: &str) -> Result<Vec<u8>, CdError> {
     let entry = find(name)?;
     read_entry(&entry)
 }
+
+/// Cached ISO9660 root directory listing to avoid re-reading PVD/root sectors on every lookup.
+pub struct DirCache {
+    entries: Vec<FileEntry>,
+}
+
+impl DirCache {
+    /// Reads the ISO9660 root directory into memory.
+    pub fn load_root() -> Result<Self, CdError> {
+        Ok(Self {
+            entries: list_root()?,
+        })
+    }
+
+    /// Finds a cached entry by ASCII case-insensitive name.
+    pub fn find(&self, name: &str) -> Option<FileEntry> {
+        self.entries
+            .iter()
+            .copied()
+            .find(|e| eq_ignore_ascii_case(e.name_str(), name))
+    }
+
+    /// Returns all cached directory entries.
+    #[inline]
+    pub fn entries(&self) -> &[FileEntry] {
+        &self.entries
+    }
+}
+
+/// Streams an arbitrary byte slice `[offset .. offset + dst.len()]` from a regular ISO9660 file
+/// without heap allocation, reading full middle sectors directly into `dst`.
+pub fn read_range(entry: &FileEntry, offset: u32, dst: &mut [u8]) -> Result<usize, CdError> {
+    if entry.is_dir {
+        return Err(CdError::InvalidArgument);
+    }
+    if dst.is_empty() || offset >= entry.size {
+        return Ok(0);
+    }
+
+    let available = (entry.size - offset) as usize;
+    let total = dst.len().min(available);
+    let mut scratch = [0u8; SECTOR_SIZE];
+
+    let mut cur_offset = offset;
+    let mut written = 0usize;
+
+    while written < total {
+        let sector_idx = cur_offset / (SECTOR_SIZE as u32);
+        let in_sector = (cur_offset % (SECTOR_SIZE as u32)) as usize;
+        let rem = total - written;
+        let fad = entry.starting_fad + sector_idx;
+
+        if in_sector == 0 && rem >= SECTOR_SIZE {
+            let full_bytes = (rem / SECTOR_SIZE) * SECTOR_SIZE;
+            cd::read_sectors(fad, &mut dst[written..written + full_bytes])?;
+            written += full_bytes;
+            cur_offset += full_bytes as u32;
+        } else {
+            cd::read_sector(fad, &mut scratch)?;
+            let take = rem.min(SECTOR_SIZE - in_sector);
+            dst[written..written + take].copy_from_slice(&scratch[in_sector..in_sector + take]);
+            written += take;
+            cur_offset += take as u32;
+        }
+    }
+
+    Ok(total)
+}

@@ -40,23 +40,23 @@ docker/                   # Dockerfile、build-saturn.sh、iso2bin2352.py、sh2e
 | `yaul::cpu::{intc,cache,frt,divu,dmac,dual,exceptions,sci,ubc,wdt}` | SH-2 割り込みマスク・BIOS ベクタ（`0x0600_0310`）、キャッシュパージ/非キャッシュ領域、FRT 計時、DIVU、CPU-DMAC（非同期/固定元/チェーン）、Slave SH-2 起動と `MINIT`/`SINIT` 同期、CPU 例外捕捉と赤画面ダンプ、SH7604 SCI シリアル、UBC ハードウェアブレークポイント、WDT ウォッチドッグ/インターバルタイマ |
 | `yaul::scu::{ic,dma,dma_queue,dsp,timer}` | SCU 割り込みコントローラ（BIOS ベクタ/マスク）、3 段階 SCU DMA（同期/非同期/Indirect・LWRAM 安全フォールバック）、IRQ 駆動 `dma_queue` リング（既定 `Level::Level1`）、SCU DSP マイクロコード転送/ステップ/実行・`DSP_END` 割り込み、Timer 0/1 |
 | `yaul::cs0::{dram_cart,usb_cart,arp}` | A-Bus CS0 拡張カートリッジ：1 MiB/4 MiB 拡張 RAM カード検出・R/W、FTDI USB 開発カートリッジ FIFO + CRC32 ログ、Action Replay Plus (ARP) 検出・ハンドシェイク |
-| `yaul::mm` | HWRAM（約 910 KiB、`__heap_start..0x060F0000`）ベースの IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分離フリーリスト、1 MiB `mm::lwram` アロケータ |
+| `yaul::mm` | HWRAM（約 910 KiB、`__heap_start..0x060F0000`）ベースの IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分離フリーリスト、1 MiB `mm::lwram` アロケータ（4 バイト境界 RAII `LwramBuf` 付き） |
 | `yaul::smpc::{pad,peripheral,rtc}` | SMPC 非同期 `INTBACK` 取得、一時停止ガード付き同期コマンド（`SSHON`/`SSHOFF`/`SNDON`/`SNDOFF`/`RESENAB`/`RESDISA`）、BCD RTC デコード、標準パッド/3D アナログ/レーシング/ミッションスティック/マウス/キーボード/ライトガン・6 人マルチタップ対応デコーダ |
 | `yaul::cd` (+ `cd::ext`) | CD-Block（`0x2589_0000`）コマンド実行、ステータス/HW 情報、CD-DA 再生/一時停止/シーク/スキャン、TOC/Session/Subcode Q&RW 取得、内蔵 FS（`0x70..0x74`）、CPU-DMAC `DTR` 転送・非同期セクタ読み込み |
-| `yaul::fs::{cdfs,romdisk,wav}` | 読み取り専用 ISO9660 パーサ、ビッグエンディアン `-rom1fs-` パーサ・メモリ構築器 `RomdiskBuilder`、RIFF/WAVE PCM 解析・SCSP 転送（8/16-bit、整数演算 `OCT/FNS`） |
+| `yaul::fs::{cdfs,romdisk,wav}` | 読み取り専用 ISO9660 パーサ（`DirCache` ルートキャッシュ & ゼロアロケーション `read_range` 付き）、ビッグエンディアン `-rom1fs-` パーサ・メモリ構築器 `RomdiskBuilder`、RIFF/WAVE PCM 解析・SCSP 転送（8/16-bit、整数演算 `OCT/FNS`） |
 | `yaul::scsp` | SCSP サウンドコントローラ（`0x25A0_0000` Sound RAM / `0x25B0_0000` レジスタ）、`SNDOFF`/`SNDON`、16-bit PCM サイン波再生・`CA` 監視、CD-DA 音量制御、M68K ドライバローダ |
 | `yaul::scsp::m68k` | Motorola 68EC000 サウンドドライバクライアント（Sound RAM `0x1000` ロックフリーメールボックス、24 ステップ DSP `OFF`/`ECHO`/`HALL`/`ROOM`、Heartbeat/Timer A/`CA`/`EFREG` ピーク/リング計測、4 波形・ポリフォニックミキサー） |
 | `yaul::bup` | セガサターン BIOS バックアップ RAM（`0x0600_0354` / `0x0600_0358`）32 KiB SRAM フォーマット・読み書き・検証・削除・一覧取得 |
 | `yaul::game` | 汎用 `#![no_std]` ゲーム補助（`Rng32` xorshift32、`Aabb`、`AnimTimer`、`FlashTimer`） |
 | `yaul::gamemath` | `Rgb1555`、`Fix16`（16.16 固定小数点、`sin16`/`cos16`/`sqrt`/`inv_sqrt`/`tan`/`atan2`/`asin`/`acos`）、`Int16Vec2`/`Int16Vec3`/`Int32Vec*`/`Uint*Vec*`/`Vec2`/`Vec3`、`Mat33`/`Mat43`/`MatrixStack`、`Quat`（`nlerp`/`slerp`/行列変換） |
-| `yaul::vdp2` (+ `cell`, `effects`) | シャドウレジスタミラー、CRAM Mode 0/1/2、NBG0..NBG3/RBG0/RBG1 ビットマップおよびセル／タイルマップモード、96 バイト RBG0 回転テーブル・16/32-bit 係数テーブル（Mode 7 透視地面）、ラインスクロール、垂直セルスクロール、ラインカラー画面、ハードウェアカラー演算、特殊機能/スプライト制御、W0/W1/ライン/スプライトウィンドウ |
-| `yaul::vdp1` (+ `sync`) | 32 バイト境界 `CommandTable`（Bank16..256/CLUT16 拡大縮小・変形スプライト、メッシュ、半透明、シャドウ、グーロー、ユーザークリップ、ジャンプ/スキップ）、`VramPartitions`、`upload_8bpp_texture`、`apply_env`/手動切替、ダブルバッファ非同期 `vdp1::sync`（SCU DMA `Level0` + `SpriteEnd`） |
+| `yaul::vdp2` (+ `cell`, `effects`) | シャドウレジスタミラー、CRAM Mode 0/1/2（`cram_write_rgb888` / `cram_write_palette_rgb888`）、Hi-Res 倍密度インタレース（`Res640x448i`/`Res704x448i`/`Res640x480i`/`Res704x480i`、`set_resolution`、`is_odd_field`/`is_pal`）、NBG0 1024×512 8bpp ビットマップ（`setup_nbg0_hires_8bpp_bitmap`、`clear_hires_8bpp`、`fill_hires_8bpp_rect`、LWRAM 安全 CPU-DMAC Ch1 `blit_8bpp_rect_1024`）、NBG0..NBG3/RBG0/RBG1 ビットマップおよびセル／タイルマップモード、96 バイト RBG0 回転テーブル・16/32-bit 係数テーブル（Mode 7 透視地面）、ラインスクロール、垂直セルスクロール、ラインカラー画面、ハードウェアカラー演算、特殊機能/スプライト制御、W0/W1/ライン/スプライトウィンドウ |
+| `yaul::vdp1` (+ `sync`) | 32 バイト境界 `CommandTable`（Bank16..256/CLUT16 拡大縮小・変形スプライト、メッシュ、半透明、シャドウ、グーロー、ユーザークリップ、ジャンプ/スキップ）、`VramPartitions`、`upload_8bpp_texture`、`init_env`/`apply_env`（Hi-Res 8bpp `>352`・倍密度インタレース `>256` 対応）、ダブルバッファ非同期 `vdp1::sync`（SCU DMA `Level0` + `SpriteEnd`） |
 | `yaul::vdp` | SCU `VBlank-IN` / `VBlank-OUT` 割り込み駆動の統合フレーム同期、VDP1 コミット・SMPC 自動ポーリング |
 | `yaul::dbgio` (+ `vdp1_font`, `serial`) | 8×8 ASCII ビットマップフォント、VDP2 NBG0 コンソール（RGB1555 / 8bpp インデックス）、VDP1 4bpp CLUT16 `Vdp1Font`（NBG0 無効時でも描画可）、SH7604 SCI `SerialConsole` |
 
 ## ビルドと実行
 
-`build-saturn.sh` に `iso2bin2352.py` が組み込まれており、ビルドごとに ISO9660 に加えて **Mednafen / SSF 双方でそのまま起動できる ECMA-130 `MODE1/2352` `.bin`/`.cue`** が自動生成されます。
+`build-saturn.sh` に `iso2bin2352.py`（および任意の Rust 高速版 `tools/iso2bin2352`）が組み込まれており、ビルドごとに ISO9660 に加えて **Mednafen / SSF 双方でそのまま起動できる ECMA-130 `MODE1/2352` `.bin`/`.cue`** が自動生成されます。`AUDIO_DIR` / `--audio-dir` によるマルチトラック **CD-DA** マスタリング（44.1 kHz 16-bit ステレオ WAV/PCM、2 秒 pregap 自動付加）と `CARGO_TARGET_DIR` 上書きにも対応しています。
 
 ### Windows (PowerShell)
 

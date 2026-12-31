@@ -40,23 +40,23 @@ docker/                   # Dockerfile、build-saturn.sh、iso2bin2352.py 与 sh
 | `yaul::cpu::{intc,cache,frt,divu,dmac,dual,exceptions,sci,ubc,wdt}` | SH-2 中断屏蔽与 BIOS CPU 向量（`0x0600_0310`）、Cache 刷新/无缓存地址、FRT 微秒计时、DIVU 硬件除法、CPU-DMAC（含异步/固定源/链式）、双核 Slave SH-2 启动与 `MINIT`/`SINIT` 同步、CPU 异常捕获与红屏诊断、SH7604 SCI 串口、UBC 硬件断点、WDT 看门狗/间隔定时器 |
 | `yaul::scu::{ic,dma,dma_queue,dsp,timer}` | SCU 中断控制器（BIOS 向量安装/掩码）、3 级 SCU DMA（含异步/Indirect 模式与 LWRAM 安全回退）、IRQ 驱动 `dma_queue` 环形队列（默认 `Level::Level1`）、SCU DSP 微码加载/单步/执行/数据 RAM I/O 与 `DSP_END` 中断、Timer 0/1 |
 | `yaul::cs0::{dram_cart,usb_cart,arp}` | A-Bus CS0 扩展卡接口：1 MiB/4 MiB 扩展 DRAM 卡探测与读写、FTDI USB 开发卡 FIFO + CRC32 日志协议、Action Replay Plus (ARP) 探测与通信握手 |
-| `yaul::mm` | 基于 HWRAM（约 910 KiB，`__heap_start..0x060F0000`）的 IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分离链表分配器与 1 MiB `mm::lwram` 管理 |
+| `yaul::mm` | 基于 HWRAM（约 910 KiB，`__heap_start..0x060F0000`）的 IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分离链表分配器与 1 MiB `mm::lwram` 管理（含 4 字节对齐 RAII `LwramBuf`） |
 | `yaul::smpc::{pad,peripheral,rtc}` | SMPC `INTBACK` 异步中断采集、安全暂停与同步命令（`SSHON`/`SSHOFF`/`SNDON`/`SNDOFF`/`RESENAB`/`RESDISA`）、RTC BCD 解码、手柄/3D 模拟/赛车方向盘/飞行摇杆/鼠标/键盘/光枪与 6 口 Multitap 全外设解码 |
 | `yaul::cd` (+ `cd::ext`) | CD-Block（`0x2589_0000`）命令执行、状态/硬件信息查询、CD-DA 播放/暂停/定位/扫描、TOC/Session/Subcode Q&RW 读取、内置文件系统（`0x70..0x74`）、CPU-DMAC `DTR` 传输与非阻塞异步扇区读取 |
-| `yaul::fs::{cdfs,romdisk,wav}` | ISO9660 只读解析、`-rom1fs-` 只读 ROMDisk 解析与内存构建器 `RomdiskBuilder`、RIFF/WAVE PCM 解析与 SCSP 上传（8/16-bit、无浮点 `OCT/FNS`） |
+| `yaul::fs::{cdfs,romdisk,wav}` | ISO9660 只读解析（含 `DirCache` 根目录缓存与零分配 `read_range`）、`-rom1fs-` 只读 ROMDisk 解析与内存构建器 `RomdiskBuilder`、RIFF/WAVE PCM 解析与 SCSP 上传（8/16-bit、无浮点 `OCT/FNS`） |
 | `yaul::scsp` | SCSP 声音控制器（`0x25A0_0000` Sound RAM / `0x25B0_0000` 寄存器）、`SNDOFF`/`SNDON`、16-bit PCM 槽位正弦波播放与 `CA` 监控、CD-DA 音量控制、M68K 驱动加载接口 |
 | `yaul::scsp::m68k` | 真实 Motorola 68EC000 声音驱动客户端（Sound RAM `0x1000` 无锁邮箱、SCSP 24 步硬件 DSP `OFF`/`ECHO`/`HALL`/`ROOM`、Heartbeat/Timer A/`CA`/`EFREG` 峰值/Ring 缓冲遥测、4 种波形与多声部混音控制） |
 | `yaul::bup` | 世嘉土星 BIOS Backup RAM（`0x0600_0354` / `0x0600_0358`）32 KiB 内置 SRAM 格式化、读写、校验、删除与目录枚举 |
 | `yaul::game` | 通用 `#![no_std]` 游戏工具（`Rng32` xorshift32、`Aabb` 碰撞箱、`AnimTimer` 帧动画、`FlashTimer` 闪光衰减） |
 | `yaul::gamemath` | `Rgb1555`、`Fix16`（16.16 定点、`sin16`/`cos16`/`sqrt`/`inv_sqrt`/`tan`/`atan2`/`asin`/`acos`）、`Int16Vec2`/`Int16Vec3`/`Int32Vec*`/`Uint*Vec*`/`Vec2`/`Vec3`、`Mat33`/`Mat43`/`MatrixStack`、`Quat`（`nlerp`/`slerp`/旋转矩阵） |
-| `yaul::vdp2` (+ `cell`, `effects`) | 影子寄存器镜像、CRAM Mode 0/1/2、NBG0..NBG3/RBG0/RBG1 位图与 Cell/Tilemap 模式、RBG0 96 字节旋转表与 16/32-bit 系数表（Mode 7 透视地面）、Line Scroll、Vertical Cell Scroll、Line Color Screen、Hardware Color Calculation、Special Function/Sprite 控制、W0/W1/Line/Sprite 窗口 |
-| `yaul::vdp1` (+ `sync`) | 32 字节对齐 `CommandTable`（含 Bank16..256/CLUT16 缩放与变形精灵、Mesh、半透明、Shadow、Gouraud、UserClip、跳转/跳过）、`VramPartitions` 分区分配器、`upload_8bpp_texture`、`apply_env`/手动换帧与双缓冲异步 `vdp1::sync`（SCU DMA `Level0` + `SpriteEnd`） |
+| `yaul::vdp2` (+ `cell`, `effects`) | 影子寄存器镜像、CRAM Mode 0/1/2（`cram_write_rgb888` / `cram_write_palette_rgb888`）、Hi-Res 双倍隔行扫描（`Res640x448i`/`Res704x448i`/`Res640x480i`/`Res704x480i`、`set_resolution`、`is_odd_field`/`is_pal`）、NBG0 1024×512 8bpp 位图（`setup_nbg0_hires_8bpp_bitmap`、`clear_hires_8bpp`、`fill_hires_8bpp_rect`、LWRAM 安全 CPU-DMAC Ch1 `blit_8bpp_rect_1024`）、NBG0..NBG3/RBG0/RBG1 位图与 Cell/Tilemap 模式、RBG0 96 字节旋转表与 16/32-bit 系数表（Mode 7 透视地面）、Line Scroll、Vertical Cell Scroll、Line Color Screen、Hardware Color Calculation、Special Function/Sprite 控制、W0/W1/Line/Sprite 窗口 |
+| `yaul::vdp1` (+ `sync`) | 32 字节对齐 `CommandTable`（含 Bank16..256/CLUT16 缩放与变形精灵、Mesh、半透明、Shadow、Gouraud、UserClip、跳转/跳过）、`VramPartitions` 分区分配器、`upload_8bpp_texture`、`init_env`/`apply_env`（支持 Hi-Res 8bpp `>352` 与双倍隔行 `>256`）与双缓冲异步 `vdp1::sync`（SCU DMA `Level0` + `SpriteEnd`） |
 | `yaul::vdp` | 基于 SCU `VBlank-IN` / `VBlank-OUT` 中断的统一帧同步、VDP1 提交流程与 SMPC 自动轮询 |
 | `yaul::dbgio` (+ `vdp1_font`, `serial`) | 8×8 ASCII 点阵字体、VDP2 NBG0 调试终端（RGB1555 / 8bpp 索引色）、VDP1 4bpp CLUT16 `Vdp1Font`（NBG0 关闭时可用）与 SH7604 SCI `SerialConsole` |
 
 ## 构建与运行
 
-`build-saturn.sh` 已集成 `iso2bin2352.py`，每次构建都会自动生成 ISO9660 以及兼容 **Mednafen** 和 **SSF** 的 **`MODE1/2352` `.bin`/`.cue`** 镜像。
+`build-saturn.sh` 已集成 `iso2bin2352.py`（以及可选的 Rust 原生加速器 `tools/iso2bin2352`），每次构建都会自动生成 ISO9660 以及兼容 **Mednafen** 和 **SSF** 的 **`MODE1/2352` `.bin`/`.cue`** 镜像；同时支持 `AUDIO_DIR` / `--audio-dir` 多音轨红皮书 **CD-DA** 封盘（44.1 kHz 16-bit 立体声 WAV/PCM，自动附带 2 秒 pregap）和外部工程的 `CARGO_TARGET_DIR` 覆盖。
 
 ### Windows (PowerShell)
 

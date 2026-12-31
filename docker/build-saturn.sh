@@ -6,11 +6,13 @@ WORKSPACE="${WORKSPACE:-/workspace}"
 SDK_DIR="${SDK_DIR:-${WORKSPACE}}"
 PROJECT_MANIFEST="${PROJECT_MANIFEST:-${WORKSPACE}/Cargo.toml}"
 CD_SRC_DIR="${CD_SRC_DIR:-${WORKSPACE}/examples/${BIN_NAME}/cd}"
+AUDIO_DIR="${AUDIO_DIR:-}"
 OUT_DIR="${OUT_DIR:-${WORKSPACE}/out}"
 OUT_PREFIX="${OUT_PREFIX:-${BIN_NAME}}"
 ISO_VOLID="${ISO_VOLID:-YAUL_RUST}"
 CARGO_EXTRA_ARGS="${CARGO_EXTRA_ARGS:-}"
 SKIP_BIN2352="${SKIP_BIN2352:-0}"
+TARGET_DIR="${CARGO_TARGET_DIR:-${WORKSPACE}/target}"
 STAGE_CD="/tmp/stage_cd"
 
 mkdir -p "${OUT_DIR}"
@@ -49,7 +51,7 @@ cargo +"${CHANNEL}" build --release \
   -Z json-target-spec \
   ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
-ELF_SRC="${WORKSPACE}/target/sh2eb-unknown-none/release/${BIN_NAME}.elf"
+ELF_SRC="${TARGET_DIR}/sh2eb-unknown-none/release/${BIN_NAME}.elf"
 cp "${ELF_SRC}" "${OUT_DIR}/${OUT_PREFIX}.elf"
 
 echo "[3/5] Extracting raw SH-2 binary (0.BIN)..."
@@ -96,7 +98,15 @@ xorriso -as mkisofs \
   "${ISO_SRCS[@]}"
 
 if [ "${SKIP_BIN2352}" = "0" ]; then
-  python3 /usr/local/bin/iso2bin2352.py "${OUT_DIR}/${OUT_PREFIX}.iso" "${OUT_DIR}/${OUT_PREFIX}.bin" "${OUT_DIR}/${OUT_PREFIX}.cue"
+  ISO2BIN="${SDK_DIR}/docker/iso2bin2352.py"
+  if [ ! -f "${ISO2BIN}" ]; then
+    ISO2BIN="/usr/local/bin/iso2bin2352.py"
+  fi
+  if [ -n "${AUDIO_DIR}" ] && [ -d "${AUDIO_DIR}" ]; then
+    python3 "${ISO2BIN}" "${OUT_DIR}/${OUT_PREFIX}.iso" "${OUT_DIR}/${OUT_PREFIX}.bin" "${OUT_DIR}/${OUT_PREFIX}.cue" --audio-dir "${AUDIO_DIR}"
+  else
+    python3 "${ISO2BIN}" "${OUT_DIR}/${OUT_PREFIX}.iso" "${OUT_DIR}/${OUT_PREFIX}.bin" "${OUT_DIR}/${OUT_PREFIX}.cue"
+  fi
 fi
 
 echo "=== Build Summary (${OUT_PREFIX}) ==="

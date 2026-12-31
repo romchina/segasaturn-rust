@@ -1016,16 +1016,23 @@ pub fn read_reg(offset: usize) -> u16 {
     unsafe { read_volatile((VDP1_IOREG_BASE + offset) as *const u16) }
 }
 
-/// Initializes the VDP1 drawing environment for `width x height` 16bpp rendering.
+/// Initializes the VDP1 drawing environment for `width x height` rendering.
+/// Automatically selects 8bpp Hi-Res mode (`TVMR = 0x0001`) when `width > 352` and
+/// double-density interlace erase coordinates (`y >> 1`) when `height > 256`.
 pub fn init_env(width: u16, height: u16, erase_color: Rgb1555) {
-    set_tvmr(0x0000); // 16bpp, normal rotation
+    let bpp8 = width > 352;
+    let interlace = height > 256;
+    set_tvmr(if bpp8 { 0x0001 } else { 0x0000 });
     write_reg(REG_PTMR, 0x0000); // Idle
     set_fbcr(0x0000); // Automatic buffer swap/erase per frame
     write_reg(REG_ENDR, 0x0000);
     write_reg(REG_EWDR, erase_color.0);
     write_reg(REG_EWLR, 0x0000);
-    let x3 = (width + 1) >> 3;
-    write_reg(REG_EWRR, (x3 << 9) | height);
+    let x_shift = if bpp8 { 4 } else { 3 };
+    let y_shift = if interlace { 1 } else { 0 };
+    let x3 = (width.saturating_add(1)) >> x_shift;
+    let y3 = height >> y_shift;
+    write_reg(REG_EWRR, (x3 << 9) | y3);
 
     // Seed VRAM with an immediate END command so VDP1 stays harmless before frame 1.
     let end = CommandTable::end();
@@ -1046,10 +1053,11 @@ pub fn apply_env(env: &Vdp1Env) {
     set_frame_change_mode(env.frame_change);
     set_erase_color(env.erase_color);
 
-    let shift = if env.bpp8 { 4 } else { 3 };
-    let ewlr = (((env.erase_x0 >> shift) & 0x003F) << 9) | (env.erase_y0 & 0x01FF);
-    let ewrr = ((((env.erase_x1.saturating_add(1)) >> shift) & 0x007F) << 9)
-        | (env.erase_y1 & 0x01FF);
+    let x_shift = if env.bpp8 { 4 } else { 3 };
+    let y_shift = if env.height > 256 || env.erase_y1 > 256 { 1 } else { 0 };
+    let ewlr = (((env.erase_x0 >> x_shift) & 0x003F) << 9) | ((env.erase_y0 >> y_shift) & 0x01FF);
+    let ewrr = ((((env.erase_x1.saturating_add(1)) >> x_shift) & 0x007F) << 9)
+        | ((env.erase_y1 >> y_shift) & 0x01FF);
     write_reg(REG_EWLR, ewlr);
     write_reg(REG_EWRR, ewrr);
 

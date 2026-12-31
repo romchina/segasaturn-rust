@@ -77,7 +77,12 @@ const REG_COBR: usize = 0x011A;
 const REG_COBG: usize = 0x011C;
 const REG_COBB: usize = 0x011E;
 
+const TVSTAT_PAL: u16 = 0x0001;
+const TVSTAT_ODD: u16 = 0x0002;
 const TVSTAT_VBLANK: u16 = 0x0008;
+
+pub const HIRES_BITMAP_STRIDE: usize = 1024;
+pub const HIRES_BITMAP_HEIGHT: usize = 512;
 
 pub const BGON_NBG0: u16 = 0x0001;
 pub const BGON_NBG1: u16 = 0x0002;
@@ -98,6 +103,10 @@ pub enum Resolution {
     Res352x224,
     Res320x240,
     Res352x240,
+    Res640x448i,
+    Res704x448i,
+    Res640x480i,
+    Res704x480i,
 }
 
 impl Resolution {
@@ -105,6 +114,8 @@ impl Resolution {
         match self {
             Resolution::Res320x224 | Resolution::Res320x240 => 320,
             Resolution::Res352x224 | Resolution::Res352x240 => 352,
+            Resolution::Res640x448i | Resolution::Res640x480i => 640,
+            Resolution::Res704x448i | Resolution::Res704x480i => 704,
         }
     }
 
@@ -112,7 +123,23 @@ impl Resolution {
         match self {
             Resolution::Res320x224 | Resolution::Res352x224 => 224,
             Resolution::Res320x240 | Resolution::Res352x240 => 240,
+            Resolution::Res640x448i | Resolution::Res704x448i => 448,
+            Resolution::Res640x480i | Resolution::Res704x480i => 480,
         }
+    }
+
+    pub const fn is_hires(self) -> bool {
+        matches!(
+            self,
+            Resolution::Res640x448i
+                | Resolution::Res704x448i
+                | Resolution::Res640x480i
+                | Resolution::Res704x480i
+        )
+    }
+
+    pub const fn is_interlace(self) -> bool {
+        self.is_hires()
     }
 
     const fn tvmd_bits(self) -> u16 {
@@ -121,6 +148,10 @@ impl Resolution {
             Resolution::Res352x224 => 0x0001,
             Resolution::Res320x240 => 0x0010,
             Resolution::Res352x240 => 0x0011,
+            Resolution::Res640x448i => 0x00C2,
+            Resolution::Res704x448i => 0x00C3,
+            Resolution::Res640x480i => 0x00D2,
+            Resolution::Res704x480i => 0x00D3,
         }
     }
 }
@@ -350,8 +381,8 @@ pub fn screen_height() -> usize {
     resolution().height()
 }
 
-/// Resets VDP2 registers, configures NBG0 512x256 RGB1555 bitmap, per-line Back Screen,
-/// and enables mixed RGB/palette sprite compositing for VDP1.
+/// Resets VDP2 registers, configures either the default NBG0 512x256 RGB1555 bitmap (low-res)
+/// or an NBG0 1024x512 8bpp RGB888 bitmap (hi-res interlace), plus Back Screen and VDP1 mixing.
 pub fn init(res: Resolution) {
     unsafe {
         *(&raw mut CUR_RES) = res;
@@ -366,6 +397,12 @@ pub fn init(res: Resolution) {
     while off < 0x0120 {
         write_reg(off, 0x0000);
         off += 2;
+    }
+
+    if res.is_hires() {
+        setup_nbg0_hires_8bpp_bitmap(res);
+        set_display(true);
+        return;
     }
 
     // Partition VRAM-A into A0/A1 and VRAM-B into B0/B1.
@@ -416,9 +453,30 @@ pub fn set_display(enabled: bool) {
     write_reg(REG_TVMD, val);
 }
 
+/// Switches the active VDP2 display resolution at VBlank while preserving the display enable bit.
+#[inline]
+pub fn set_resolution(res: Resolution) {
+    let disp = (read_reg(REG_TVMD) & 0x8000) != 0;
+    unsafe {
+        *(&raw mut CUR_RES) = res;
+    }
+    let val = if disp { res.tvmd_bits() | 0x8000 } else { res.tvmd_bits() };
+    write_reg(REG_TVMD, val);
+}
+
 #[inline(always)]
 pub fn is_vblank() -> bool {
     (read_reg(REG_TVSTAT) & TVSTAT_VBLANK) != 0
+}
+
+#[inline(always)]
+pub fn is_odd_field() -> bool {
+    (read_reg(REG_TVSTAT) & TVSTAT_ODD) != 0
+}
+
+#[inline(always)]
+pub fn is_pal() -> bool {
+    (read_reg(REG_TVSTAT) & TVSTAT_PAL) != 0
 }
 
 #[inline(always)]
@@ -463,6 +521,28 @@ pub fn cram_write_palette(bank_256: usize, colors: &[Rgb1555]) {
     let count = colors.len().min(256);
     for i in 0..count {
         cram_write_rgb1555(base + i, colors[i]);
+    }
+}
+
+/// Writes a single 24-bit RGB888 entry into VDP2 CRAM Mode 2 (`0x00BBGGRR`, `index < 1024`).
+#[inline(always)]
+pub fn cram_write_rgb888(index: usize, r: u8, g: u8, b: u8) {
+    if index < 1024 {
+        let word = ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
+        unsafe { write_volatile((VDP2_CRAM_BASE + index * 4) as *mut u32, word) };
+    }
+}
+
+/// Writes up to 256 RGB888 entries into CRAM Mode 2 256-color bank `bank_256` (`0..4`).
+pub fn cram_write_palette_rgb888(bank_256: usize, colors: &[[u8; 3]]) {
+    if bank_256 >= 4 {
+        return;
+    }
+    let base = bank_256 * 256;
+    let count = colors.len().min(256);
+    for i in 0..count {
+        let c = colors[i];
+        cram_write_rgb888(base + i, c[0], c[1], c[2]);
     }
 }
 
@@ -1102,6 +1182,214 @@ pub fn blit_rgb1555_bytes_to_bank(
                 let p = u16::from_be_bytes([be_bytes[src_off + x * 2], be_bytes[src_off + x * 2 + 1]]);
                 unsafe { write_volatile(dst_row.add(x), p) };
             }
+        }
+    }
+}
+
+/// Configures VDP2 for Hi-Res interlace (`640x448i` / `640x480i` / `704x448i` / `704x480i`)
+/// with an `NBG0` 1024x512 8bpp bitmap spanning all four VRAM banks (`A0+A1+B0+B1 = 512 KiB`)
+/// and CRAM Mode 2 (`1024 x RGB888` entries).
+pub fn setup_nbg0_hires_8bpp_bitmap(res: Resolution) {
+    unsafe {
+        *(&raw mut CUR_RES) = res;
+    }
+
+    // CRAM Mode 2 (RGB888 x 1024) + split VRAM-A (A0/A1) and VRAM-B (B0/B1).
+    write_reg(REG_RAMCTL, 0x2300);
+
+    // NBG0 8bpp bitmap reads across A0/A1/B0/B1 in T0..T3; T4..T7 open to CPU.
+    write_reg(REG_CYCA0L, 0x4444);
+    write_reg(REG_CYCA0U, 0xFFFF);
+    write_reg(REG_CYCA1L, 0x4444);
+    write_reg(REG_CYCA1U, 0xFFFF);
+    write_reg(REG_CYCB0L, 0x4444);
+    write_reg(REG_CYCB0U, 0xFFFF);
+    write_reg(REG_CYCB1L, 0x4444);
+    write_reg(REG_CYCB1U, 0xFFFF);
+
+    // NBG0: 256-color (N0CHCN=1), 1024x512 (N0BMSZ=3), bitmap enable (N0BMEN=1).
+    write_reg(REG_CHCTLA, 0x001E);
+    write_reg(REG_MPOFN, 0x0000);
+    write_reg(REG_BMPNA, 0x0000);
+    write_reg(REG_SCXIN0, 0x0000);
+    write_reg(REG_SCXDN0, 0x0000);
+    write_reg(REG_SCYIN0, 0x0000);
+    write_reg(REG_SCYDN0, 0x0000);
+    write_reg(REG_ZMXIN0, 0x0001);
+    write_reg(REG_ZMXDN0, 0x0000);
+    write_reg(REG_ZMYIN0, 0x0001);
+    write_reg(REG_ZMYDN0, 0x0000);
+
+    // Hi-Res 8bpp sprite type 8; NBG0 priority 7, opaque (index 0 drawn as solid color).
+    write_reg(REG_SPCTL, 0x0008);
+    write_reg(REG_PRISA, 0x0606);
+    write_reg(REG_PRISB, 0x0606);
+    write_reg(REG_PRISC, 0x0606);
+    write_reg(REG_PRISD, 0x0606);
+    write_reg(REG_PRINA, 0x0007);
+    write_reg(REG_BGON, BGON_NBG0 | BGON_NBG0_OPAQUE);
+
+    // Place single-entry solid Back Screen safely off-screen at the very end of Bank B1.
+    set_back_table(VramBank::B1, 0x1FFFE, false);
+    unsafe {
+        write_volatile((VramBank::B1.base_addr() + 0x1FFFE) as *mut u16, 0u16);
+    }
+
+    cram_clear();
+    clear_hires_8bpp(0);
+}
+
+/// Writes one 8bpp palette-indexed pixel into a `1024x512` VDP2 bitmap using 16-bit RMW.
+#[inline(always)]
+pub fn put_bitmap_index_1024(x: usize, y: usize, index: u8) {
+    if x < HIRES_BITMAP_STRIDE && y < HIRES_BITMAP_HEIGHT {
+        let aligned = (VDP2_VRAM_BASE + y * HIRES_BITMAP_STRIDE + x) & !1;
+        let cur = unsafe { read_volatile(aligned as *const u16) };
+        let next = if (x & 1) == 0 {
+            (cur & 0x00FF) | ((index as u16) << 8)
+        } else {
+            (cur & 0xFF00) | (index as u16)
+        };
+        unsafe { write_volatile(aligned as *mut u16, next) };
+    }
+}
+
+/// Clears the active visible area (`640x480` or `704x480`) of a `1024x512` 8bpp bitmap
+/// using 32-bit writes (never writes to the off-screen back-table word at `B1 + 0x1FFFE`).
+pub fn clear_hires_8bpp(index: u8) {
+    let b = index as u32;
+    let word = (b << 24) | (b << 16) | (b << 8) | b;
+    let width = resolution().width().min(HIRES_BITMAP_STRIDE);
+    let longs = width / 4;
+    for y in 0..480 {
+        let row = (VDP2_VRAM_BASE + y * HIRES_BITMAP_STRIDE) as *mut u32;
+        for x in 0..longs {
+            unsafe { write_volatile(row.add(x), word) };
+        }
+    }
+}
+
+/// Fills a rectangle in a `1024x512` 8bpp VDP2 bitmap using 32-bit/16-bit safe writes.
+pub fn fill_hires_8bpp_rect(x: usize, y: usize, w: usize, h: usize, index: u8) {
+    let x_end = (x + w).min(HIRES_BITMAP_STRIDE);
+    let y_end = (y + h).min(HIRES_BITMAP_HEIGHT);
+    if x >= x_end || y >= y_end {
+        return;
+    }
+    let pair = ((index as u16) << 8) | (index as u16);
+    let word = ((pair as u32) << 16) | (pair as u32);
+    for py in y..y_end {
+        let row = VDP2_VRAM_BASE + py * HIRES_BITMAP_STRIDE;
+        let mut px = x;
+        if (px & 1) != 0 {
+            put_bitmap_index_1024(px, py, index);
+            px += 1;
+        }
+        if px + 1 < x_end && (px & 2) != 0 {
+            unsafe { write_volatile((row + px) as *mut u16, pair) };
+            px += 2;
+        }
+        while px + 4 <= x_end {
+            unsafe { write_volatile((row + px) as *mut u32, word) };
+            px += 4;
+        }
+        while px + 2 <= x_end {
+            unsafe { write_volatile((row + px) as *mut u16, pair) };
+            px += 2;
+        }
+        if px < x_end {
+            put_bitmap_index_1024(px, py, index);
+        }
+    }
+}
+
+#[inline(always)]
+const fn is_lwram_addr(addr: usize) -> bool {
+    let phys = addr & 0x0FFF_FFFF;
+    phys >= 0x0020_0000 && phys < 0x0030_0000
+}
+
+/// Copies an 8bpp indexed rectangle from `src` (row stride `src_stride`) into the `1024x512`
+/// VDP2 bitmap at `(dst_x, dst_y)`. Uses CPU-DMAC Ch1 for aligned LWRAM sources, SCU DMA
+/// for aligned HWRAM sources, and 16-bit safe writes/RMW for unaligned edges.
+pub fn blit_8bpp_rect_1024(
+    dst_x: usize,
+    dst_y: usize,
+    width: usize,
+    height: usize,
+    src: &[u8],
+    src_stride: usize,
+) {
+    if width == 0 || height == 0 || src_stride < width {
+        return;
+    }
+    let max_w = width.min(HIRES_BITMAP_STRIDE.saturating_sub(dst_x));
+    let max_h = height.min(HIRES_BITMAP_HEIGHT.saturating_sub(dst_y));
+    if max_w == 0 || max_h == 0 {
+        return;
+    }
+    let max_rows_in_src = if src.len() >= max_w {
+        (src.len() - max_w) / src_stride + 1
+    } else {
+        0
+    };
+    let rows = max_h.min(max_rows_in_src);
+    if rows == 0 {
+        return;
+    }
+
+    let base_src = src.as_ptr() as usize;
+    let fast_u32 = (dst_x & 3) == 0
+        && (max_w & 3) == 0
+        && (src_stride & 3) == 0
+        && (base_src & 3) == 0;
+
+    if fast_u32 {
+        let dst_start = VDP2_VRAM_BASE + dst_y * HIRES_BITMAP_STRIDE + dst_x;
+        if is_lwram_addr(base_src) {
+            let longs = max_w / 4;
+            for y in 0..rows {
+                let src_row = (base_src + y * src_stride) as *const u32;
+                let dst_row = (dst_start + y * HIRES_BITMAP_STRIDE) as *mut u32;
+                unsafe {
+                    crate::cpu::dmac::transfer_u32(
+                        crate::cpu::dmac::Channel::Ch1,
+                        dst_row,
+                        src_row,
+                        longs,
+                    );
+                }
+            }
+            return;
+        }
+        if crate::scu::dma::transfer_2d_blocking(
+            crate::scu::dma::Level::Level0,
+            dst_start,
+            HIRES_BITMAP_STRIDE,
+            base_src,
+            src_stride,
+            max_w,
+            rows,
+        ) {
+            return;
+        }
+    }
+
+    for y in 0..rows {
+        let srow = &src[y * src_stride..y * src_stride + max_w];
+        let drow_base = VDP2_VRAM_BASE + (dst_y + y) * HIRES_BITMAP_STRIDE;
+        let mut x = 0usize;
+        if ((dst_x + x) & 1) != 0 && x < max_w {
+            put_bitmap_index_1024(dst_x + x, dst_y + y, srow[x]);
+            x += 1;
+        }
+        while x + 1 < max_w {
+            let word = ((srow[x] as u16) << 8) | (srow[x + 1] as u16);
+            unsafe { write_volatile((drow_base + dst_x + x) as *mut u16, word) };
+            x += 2;
+        }
+        if x < max_w {
+            put_bitmap_index_1024(dst_x + x, dst_y + y, srow[x]);
         }
     }
 }
