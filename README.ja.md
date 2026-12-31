@@ -40,10 +40,10 @@ docker/                   # Dockerfile、build-saturn.sh、iso2bin2352.py、sh2e
 | `yaul::cpu::{intc,cache,frt,divu,dmac,dual,exceptions,sci,ubc,wdt}` | SH-2 割り込みマスク・BIOS ベクタ（`0x0600_0310`）、キャッシュパージ/非キャッシュ領域、FRT 計時、DIVU、CPU-DMAC（非同期/固定元/チェーン）、Slave SH-2 起動と `MINIT`/`SINIT` 同期、CPU 例外捕捉と赤画面ダンプ、SH7604 SCI シリアル、UBC ハードウェアブレークポイント、WDT ウォッチドッグ/インターバルタイマ |
 | `yaul::scu::{ic,dma,dma_queue,dsp,timer}` | SCU 割り込みコントローラ（BIOS ベクタ/マスク）、3 段階 SCU DMA（同期/非同期/Indirect・LWRAM 安全フォールバック）、IRQ 駆動 `dma_queue` リング（既定 `Level::Level1`）、SCU DSP マイクロコード転送/ステップ/実行・`DSP_END` 割り込み、Timer 0/1 |
 | `yaul::cs0::{dram_cart,usb_cart,arp}` | A-Bus CS0 拡張カートリッジ：1 MiB/4 MiB 拡張 RAM カード検出・R/W、FTDI USB 開発カートリッジ FIFO + CRC32 ログ、Action Replay Plus (ARP) 検出・ハンドシェイク |
-| `yaul::mm` | HWRAM（約 910 KiB、`__heap_start..0x060F0000`）ベースの IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分離フリーリスト、1 MiB `mm::lwram` アロケータ（4 バイト境界 RAII `LwramBuf` 付き） |
+| `yaul::mm` | HWRAM（約 910 KiB、`__heap_start..0x060F0000`）ベースの IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分離フリーリスト、1 MiB `mm::lwram` アロケータ（4 バイト境界 RAII `LwramBuf` 付き）、および `mm::extram`（`ST-TECH-47` 1 MiB / 4 MiB 拡張 RAM カートリッジ自動初期化、`CartKind`、RAII `ExtramBuf`） |
 | `yaul::smpc::{pad,peripheral,rtc}` | SMPC 非同期 `INTBACK` 取得、一時停止ガード付き同期コマンド（`SSHON`/`SSHOFF`/`SNDON`/`SNDOFF`/`RESENAB`/`RESDISA`）、BCD RTC デコード、標準パッド/3D アナログ/レーシング/ミッションスティック/マウス/キーボード/ライトガン・6 人マルチタップ対応デコーダ |
 | `yaul::cd` (+ `cd::ext`) | CD-Block（`0x2589_0000`）コマンド実行、ステータス/HW 情報、CD-DA 再生/一時停止/シーク/スキャン、TOC/Session/Subcode Q&RW 取得、内蔵 FS（`0x70..0x74`）、CPU-DMAC `DTR` 転送・非同期セクタ読み込み |
-| `yaul::fs::{cdfs,romdisk,wav}` | 読み取り専用 ISO9660 パーサ（`DirCache` ルートキャッシュ & ゼロアロケーション `read_range` 付き）、ビッグエンディアン `-rom1fs-` パーサ・メモリ構築器 `RomdiskBuilder`、RIFF/WAVE PCM 解析・SCSP 転送（8/16-bit、整数演算 `OCT/FNS`） |
+| `yaul::fs::{cdfs,romdisk,wav}` | 読み取り専用 ISO9660 パーサ（`DirCache` ルートキャッシュ & 単一シーク・ゼロアロケーション `read_range` 付き）、ビッグエンディアン `-rom1fs-` パーサ・メモリ構築器 `RomdiskBuilder`、RIFF/WAVE PCM 解析・SCSP 転送（8/16-bit、整数演算 `OCT/FNS`） |
 | `yaul::scsp` | SCSP サウンドコントローラ（`0x25A0_0000` Sound RAM / `0x25B0_0000` レジスタ）、`SNDOFF`/`SNDON`、16-bit PCM サイン波再生・`CA` 監視、CD-DA 音量制御、M68K ドライバローダ |
 | `yaul::scsp::m68k` | Motorola 68EC000 サウンドドライバクライアント（Sound RAM `0x1000` ロックフリーメールボックス、24 ステップ DSP `OFF`/`ECHO`/`HALL`/`ROOM`、Heartbeat/Timer A/`CA`/`EFREG` ピーク/リング計測、4 波形・ポリフォニックミキサー） |
 | `yaul::bup` | セガサターン BIOS バックアップ RAM（`0x0600_0354` / `0x0600_0358`）32 KiB SRAM フォーマット・読み書き・検証・削除・一覧取得 |

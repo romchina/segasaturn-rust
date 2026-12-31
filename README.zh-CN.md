@@ -40,10 +40,10 @@ docker/                   # Dockerfile、build-saturn.sh、iso2bin2352.py 与 sh
 | `yaul::cpu::{intc,cache,frt,divu,dmac,dual,exceptions,sci,ubc,wdt}` | SH-2 中断屏蔽与 BIOS CPU 向量（`0x0600_0310`）、Cache 刷新/无缓存地址、FRT 微秒计时、DIVU 硬件除法、CPU-DMAC（含异步/固定源/链式）、双核 Slave SH-2 启动与 `MINIT`/`SINIT` 同步、CPU 异常捕获与红屏诊断、SH7604 SCI 串口、UBC 硬件断点、WDT 看门狗/间隔定时器 |
 | `yaul::scu::{ic,dma,dma_queue,dsp,timer}` | SCU 中断控制器（BIOS 向量安装/掩码）、3 级 SCU DMA（含异步/Indirect 模式与 LWRAM 安全回退）、IRQ 驱动 `dma_queue` 环形队列（默认 `Level::Level1`）、SCU DSP 微码加载/单步/执行/数据 RAM I/O 与 `DSP_END` 中断、Timer 0/1 |
 | `yaul::cs0::{dram_cart,usb_cart,arp}` | A-Bus CS0 扩展卡接口：1 MiB/4 MiB 扩展 DRAM 卡探测与读写、FTDI USB 开发卡 FIFO + CRC32 日志协议、Action Replay Plus (ARP) 探测与通信握手 |
-| `yaul::mm` | 基于 HWRAM（约 910 KiB，`__heap_start..0x060F0000`）的 IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分离链表分配器与 1 MiB `mm::lwram` 管理（含 4 字节对齐 RAII `LwramBuf`） |
+| `yaul::mm` | 基于 HWRAM（约 910 KiB，`__heap_start..0x060F0000`）的 IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分离链表分配器、1 MiB `mm::lwram` 管理（含 4 字节对齐 RAII `LwramBuf`），以及 `mm::extram`（`ST-TECH-47` 1 MiB / 4 MiB 扩展 RAM 卡自动探测与分配、`CartKind`、RAII `ExtramBuf`） |
 | `yaul::smpc::{pad,peripheral,rtc}` | SMPC `INTBACK` 异步中断采集、安全暂停与同步命令（`SSHON`/`SSHOFF`/`SNDON`/`SNDOFF`/`RESENAB`/`RESDISA`）、RTC BCD 解码、手柄/3D 模拟/赛车方向盘/飞行摇杆/鼠标/键盘/光枪与 6 口 Multitap 全外设解码 |
 | `yaul::cd` (+ `cd::ext`) | CD-Block（`0x2589_0000`）命令执行、状态/硬件信息查询、CD-DA 播放/暂停/定位/扫描、TOC/Session/Subcode Q&RW 读取、内置文件系统（`0x70..0x74`）、CPU-DMAC `DTR` 传输与非阻塞异步扇区读取 |
-| `yaul::fs::{cdfs,romdisk,wav}` | ISO9660 只读解析（含 `DirCache` 根目录缓存与零分配 `read_range`）、`-rom1fs-` 只读 ROMDisk 解析与内存构建器 `RomdiskBuilder`、RIFF/WAVE PCM 解析与 SCSP 上传（8/16-bit、无浮点 `OCT/FNS`） |
+| `yaul::fs::{cdfs,romdisk,wav}` | ISO9660 只读解析（含 `DirCache` 根目录缓存与单次寻道零分配 `read_range`）、`-rom1fs-` 只读 ROMDisk 解析与内存构建器 `RomdiskBuilder`、RIFF/WAVE PCM 解析与 SCSP 上传（8/16-bit、无浮点 `OCT/FNS`） |
 | `yaul::scsp` | SCSP 声音控制器（`0x25A0_0000` Sound RAM / `0x25B0_0000` 寄存器）、`SNDOFF`/`SNDON`、16-bit PCM 槽位正弦波播放与 `CA` 监控、CD-DA 音量控制、M68K 驱动加载接口 |
 | `yaul::scsp::m68k` | 真实 Motorola 68EC000 声音驱动客户端（Sound RAM `0x1000` 无锁邮箱、SCSP 24 步硬件 DSP `OFF`/`ECHO`/`HALL`/`ROOM`、Heartbeat/Timer A/`CA`/`EFREG` 峰值/Ring 缓冲遥测、4 种波形与多声部混音控制） |
 | `yaul::bup` | 世嘉土星 BIOS Backup RAM（`0x0600_0354` / `0x0600_0358`）32 KiB 内置 SRAM 格式化、读写、校验、删除与目录枚举 |
