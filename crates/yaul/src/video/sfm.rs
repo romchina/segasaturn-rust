@@ -31,6 +31,7 @@ const MAX_CANVAS_W: usize = 320;
 const MAX_CANVAS_H: usize = 240;
 const AUDIO_RAM_OFFSET: u32 = 0x0002_0000;
 const AUDIO_PREROLL_BYTES: usize = 11_024;
+const AUDIO_RESUME_PREROLL_BYTES: usize = 4_096;
 const AUDIO_LOW_WATER_SAMPLES: u32 = 8_192; // Keep >= 2 CA blocks (~0.37s @ 22050 Hz) queued
 const DEFAULT_AUDIO_SLOT: u8 = 0;
 
@@ -412,14 +413,33 @@ impl SfmPlayer {
         // 4. Start SCSP stream once preroll buffer is filled (or at EOF).
         if !self.audio_started {
             if let (Some(a), Some(drv)) = (&mut self.audio, driver.as_deref_mut()) {
-                let threshold = AUDIO_PREROLL_BYTES
+                let target_preroll = if self.frames_decoded == 0 {
+                    AUDIO_PREROLL_BYTES
+                } else {
+                    AUDIO_RESUME_PREROLL_BYTES
+                };
+                let threshold = target_preroll
                     .min(self.header.total_audio_bytes as usize)
                     .min(20_480);
                 if a.total_written() as usize >= threshold || self.eos_reached {
-                    let _ = a.start(drv, 7, 0);
-                    self.audio_started = true;
+                    if self.eos_reached && a.total_written() == 0 {
+                        // Resumed after EOS with all real audio already consumed; skip silence drain.
+                        self.audio_started = true;
+                        self.audio_eos_drain = DEFAULT_RING_SAMPLES as usize;
+                    } else {
+                        let _ = a.start(drv, 7, 0);
+                        self.audio_started = true;
+                    }
                     let now = vdp::vblank_count();
-                    self.start_vblank = now;
+                    if self.frames_decoded == 0 {
+                        self.start_vblank = now;
+                    } else {
+                        let frames_vb = ((self.frames_decoded as u64)
+                            * (self.vblanks_per_sec as u64)
+                            * (self.header.fps_den as u64))
+                            / (self.header.fps_num as u64);
+                        self.start_vblank = now.wrapping_sub(frames_vb as u32);
+                    }
                     self.last_frame_vblank = now;
                 }
             } else if self.frames_decoded == 0 {
@@ -459,13 +479,17 @@ impl SfmPlayer {
         }
 
         // Wait until first frame is ready or scheduled time has arrived.
-        // If SCSP audio buffer dips below low-water (e.g. NTSC 59.826 Hz drift on long clips),
+        // If SCSP audio buffer dips below low-water (e.g. NTSC 59.826 Hz drift on long clips)
+        // OR if audio is re-prerolling after a mid-FMV pause/resume (`!audio_started && frames_decoded > 0`),
         // unlock the next video frame early so the interleaved audio packet behind it feeds SCSP
-        // before an underrun can occur.
-        let audio_needs_data = self
-            .audio
-            .as_ref()
-            .is_some_and(|a| self.audio_started && a.in_flight_samples() < AUDIO_LOW_WATER_SAMPLES);
+        // without deadlocking or underrunning.
+        let audio_needs_data = self.audio.as_ref().is_some_and(|a| {
+            if self.audio_started {
+                a.in_flight_samples() < AUDIO_LOW_WATER_SAMPLES
+            } else {
+                self.frames_decoded > 0
+            }
+        });
         if self.frames_decoded > 0 && target_frame < (self.frames_decoded as u64) && !audio_needs_data {
             return Ok(false);
         }
