@@ -1,8 +1,8 @@
 //! Pure `#![no_std]` Rust Cinepak (`cvid`) video decoder outputting Sega Saturn `RGB1555`.
 //!
 //! Pre-converts each strip's YUV codebook entries directly into packed opaque `RGB1555`
-//! pixels (`0x8000 | (B << 10) | (G << 5) | R`) so block reconstruction requires zero
-//! per-pixel color conversion.
+//! pixels (`0x8000 | (B << 10) | (G << 5) | R`) via a compile-time `CLAMP5` LUT so block
+//! reconstruction requires zero per-pixel color conversion.
 
 extern crate alloc;
 
@@ -11,6 +11,25 @@ use alloc::boxed::Box;
 /// Maximum number of horizontal strips retained per frame.
 pub const MAX_STRIPS: usize = 4;
 const CODEBOOK_SIZE: usize = 256;
+
+/// Compile-time YUV->5-bit clamp LUT indexed by `v + 256` (`v in [-256, 511]`):
+/// `0` if `v <= 0`, `31` if `v >= 255`, else `(v >> 3) as u8`.
+static CLAMP5: [u8; 768] = {
+    let mut lut = [0u8; 768];
+    let mut i = 0usize;
+    while i < 768 {
+        let v = (i as i32) - 256;
+        lut[i] = if v <= 0 {
+            0
+        } else if v >= 255 {
+            31
+        } else {
+            (v >> 3) as u8
+        };
+        i += 1;
+    }
+    lut
+};
 
 /// Errors returned when decoding a Cinepak frame.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -201,240 +220,237 @@ fn be32(buf: &[u8], off: usize) -> u32 {
     u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
 }
 
+/// Converts Cinepak luma `y` with precomputed chroma LUT offsets into opaque Saturn `RGB1555`.
+///
+/// Bit-exact with FFmpeg's integer Cinepak YUV->RGB equations.
+/// `y in [0, 255]`, `r_off/b_off in [0, 510]`, `g_off in [66, 448]`, so all LUT indices
+/// stay strictly within `[0, 765] < CLAMP5.len()`.
 #[inline(always)]
-fn clamp_u8(v: i32) -> u8 {
-    if v < 0 {
-        0
-    } else if v > 255 {
-        255
-    } else {
-        v as u8
+unsafe fn yuv_lut_rgb1555(y: u8, r_off: i32, g_off: i32, b_off: i32) -> u32 {
+    let yi = y as i32;
+    unsafe {
+        let b = *CLAMP5.get_unchecked((yi + b_off) as usize) as u32;
+        let g = *CLAMP5.get_unchecked((yi + g_off) as usize) as u32;
+        let r = *CLAMP5.get_unchecked((yi + r_off) as usize) as u32;
+        0x8000 | (b << 10) | (g << 5) | r
     }
 }
 
-/// Converts Cinepak YUV (unsigned `y`, signed `u`, `v`) to opaque Saturn `RGB1555`.
-///
-/// Matches FFmpeg's integer Cinepak YUV->RGB equations.
 #[inline(always)]
-fn yuv_to_rgb1555(y: u8, u_raw: u8, v_raw: u8) -> u16 {
-    let yi = y as i32;
+fn pack_v4(y0: u8, y1: u8, y2: u8, y3: u8, u_raw: u8, v_raw: u8) -> V4Entry {
     let u = u_raw as i8 as i32;
     let v = v_raw as i8 as i32;
-
-    let r = clamp_u8(yi + (v << 1));
-    let g = clamp_u8(yi - (u >> 1) - v);
-    let b = clamp_u8(yi + (u << 1));
-
-    0x8000 | (((b >> 3) as u16) << 10) | (((g >> 3) as u16) << 5) | ((r >> 3) as u16)
-}
-
-#[inline(always)]
-fn pack_v4(y0: u8, y1: u8, y2: u8, y3: u8, u: u8, v: u8) -> V4Entry {
-    let p0 = yuv_to_rgb1555(y0, u, v) as u32;
-    let p1 = yuv_to_rgb1555(y1, u, v) as u32;
-    let p2 = yuv_to_rgb1555(y2, u, v) as u32;
-    let p3 = yuv_to_rgb1555(y3, u, v) as u32;
-    V4Entry {
-        top: (p0 << 16) | p1,
-        bot: (p2 << 16) | p3,
+    let r_off = 256 + (v << 1);
+    let g_off = 256 - (u >> 1) - v;
+    let b_off = 256 + (u << 1);
+    unsafe {
+        let p0 = yuv_lut_rgb1555(y0, r_off, g_off, b_off);
+        let p1 = yuv_lut_rgb1555(y1, r_off, g_off, b_off);
+        let p2 = yuv_lut_rgb1555(y2, r_off, g_off, b_off);
+        let p3 = yuv_lut_rgb1555(y3, r_off, g_off, b_off);
+        V4Entry {
+            top: (p0 << 16) | p1,
+            bot: (p2 << 16) | p3,
+        }
     }
 }
 
 #[inline(always)]
-fn pack_v1(y0: u8, y1: u8, y2: u8, y3: u8, u: u8, v: u8) -> V1Entry {
-    let p0 = yuv_to_rgb1555(y0, u, v) as u32;
-    let p1 = yuv_to_rgb1555(y1, u, v) as u32;
-    let p2 = yuv_to_rgb1555(y2, u, v) as u32;
-    let p3 = yuv_to_rgb1555(y3, u, v) as u32;
-    V1Entry {
-        tl: (p0 << 16) | p0,
-        tr: (p1 << 16) | p1,
-        bl: (p2 << 16) | p2,
-        br: (p3 << 16) | p3,
+fn pack_v1(y0: u8, y1: u8, y2: u8, y3: u8, u_raw: u8, v_raw: u8) -> V1Entry {
+    let u = u_raw as i8 as i32;
+    let v = v_raw as i8 as i32;
+    let r_off = 256 + (v << 1);
+    let g_off = 256 - (u >> 1) - v;
+    let b_off = 256 + (u << 1);
+    unsafe {
+        let p0 = yuv_lut_rgb1555(y0, r_off, g_off, b_off);
+        let p1 = yuv_lut_rgb1555(y1, r_off, g_off, b_off);
+        let p2 = yuv_lut_rgb1555(y2, r_off, g_off, b_off);
+        let p3 = yuv_lut_rgb1555(y3, r_off, g_off, b_off);
+        V1Entry {
+            tl: (p0 << 16) | p0,
+            tr: (p1 << 16) | p1,
+            bl: (p2 << 16) | p2,
+            br: (p3 << 16) | p3,
+        }
     }
 }
 
 fn load_v4_color_full(table: &mut [V4Entry; CODEBOOK_SIZE], payload: &[u8]) {
     let count = (payload.len() / 6).min(CODEBOOK_SIZE);
-    let mut off = 0usize;
-    for slot in &mut table[..count] {
-        *slot = pack_v4(
-            payload[off],
-            payload[off + 1],
-            payload[off + 2],
-            payload[off + 3],
-            payload[off + 4],
-            payload[off + 5],
-        );
-        off += 6;
+    let mut p = payload.as_ptr();
+    for i in 0..count {
+        unsafe {
+            *table.get_unchecked_mut(i) =
+                pack_v4(*p, *p.add(1), *p.add(2), *p.add(3), *p.add(4), *p.add(5));
+            p = p.add(6);
+        }
     }
 }
 
 fn load_v4_color_selective(table: &mut [V4Entry; CODEBOOK_SIZE], payload: &[u8]) {
+    let len = payload.len();
+    let base = payload.as_ptr();
     let mut off = 0usize;
     let mut idx = 0usize;
-    while idx < CODEBOOK_SIZE && off + 4 <= payload.len() {
+    while idx < CODEBOOK_SIZE && off + 4 <= len {
         let mut mask = be32(payload, off);
         off += 4;
-        for _ in 0..32 {
-            if idx >= CODEBOOK_SIZE {
-                break;
-            }
-            if (mask & 0x8000_0000) != 0 {
-                if off + 6 > payload.len() {
+        if mask == 0 {
+            idx += 32;
+            continue;
+        }
+        let end_idx = (idx + 32).min(CODEBOOK_SIZE);
+        let mut bit_idx = idx;
+        while mask != 0 && bit_idx < end_idx {
+            if (mask as i32) < 0 {
+                if off + 6 > len {
                     return;
                 }
-                table[idx] = pack_v4(
-                    payload[off],
-                    payload[off + 1],
-                    payload[off + 2],
-                    payload[off + 3],
-                    payload[off + 4],
-                    payload[off + 5],
-                );
+                unsafe {
+                    let p = base.add(off);
+                    *table.get_unchecked_mut(bit_idx) =
+                        pack_v4(*p, *p.add(1), *p.add(2), *p.add(3), *p.add(4), *p.add(5));
+                }
                 off += 6;
             }
             mask <<= 1;
-            idx += 1;
+            bit_idx += 1;
         }
+        idx += 32;
     }
 }
 
 fn load_v1_color_full(table: &mut [V1Entry; CODEBOOK_SIZE], payload: &[u8]) {
     let count = (payload.len() / 6).min(CODEBOOK_SIZE);
-    let mut off = 0usize;
-    for slot in &mut table[..count] {
-        *slot = pack_v1(
-            payload[off],
-            payload[off + 1],
-            payload[off + 2],
-            payload[off + 3],
-            payload[off + 4],
-            payload[off + 5],
-        );
-        off += 6;
+    let mut p = payload.as_ptr();
+    for i in 0..count {
+        unsafe {
+            *table.get_unchecked_mut(i) =
+                pack_v1(*p, *p.add(1), *p.add(2), *p.add(3), *p.add(4), *p.add(5));
+            p = p.add(6);
+        }
     }
 }
 
 fn load_v1_color_selective(table: &mut [V1Entry; CODEBOOK_SIZE], payload: &[u8]) {
+    let len = payload.len();
+    let base = payload.as_ptr();
     let mut off = 0usize;
     let mut idx = 0usize;
-    while idx < CODEBOOK_SIZE && off + 4 <= payload.len() {
+    while idx < CODEBOOK_SIZE && off + 4 <= len {
         let mut mask = be32(payload, off);
         off += 4;
-        for _ in 0..32 {
-            if idx >= CODEBOOK_SIZE {
-                break;
-            }
-            if (mask & 0x8000_0000) != 0 {
-                if off + 6 > payload.len() {
+        if mask == 0 {
+            idx += 32;
+            continue;
+        }
+        let end_idx = (idx + 32).min(CODEBOOK_SIZE);
+        let mut bit_idx = idx;
+        while mask != 0 && bit_idx < end_idx {
+            if (mask as i32) < 0 {
+                if off + 6 > len {
                     return;
                 }
-                table[idx] = pack_v1(
-                    payload[off],
-                    payload[off + 1],
-                    payload[off + 2],
-                    payload[off + 3],
-                    payload[off + 4],
-                    payload[off + 5],
-                );
+                unsafe {
+                    let p = base.add(off);
+                    *table.get_unchecked_mut(bit_idx) =
+                        pack_v1(*p, *p.add(1), *p.add(2), *p.add(3), *p.add(4), *p.add(5));
+                }
                 off += 6;
             }
             mask <<= 1;
-            idx += 1;
+            bit_idx += 1;
         }
+        idx += 32;
     }
 }
 
 fn load_v4_gray_full(table: &mut [V4Entry; CODEBOOK_SIZE], payload: &[u8]) {
     let count = (payload.len() / 4).min(CODEBOOK_SIZE);
-    let mut off = 0usize;
-    for slot in &mut table[..count] {
-        *slot = pack_v4(
-            payload[off],
-            payload[off + 1],
-            payload[off + 2],
-            payload[off + 3],
-            0,
-            0,
-        );
-        off += 4;
+    let mut p = payload.as_ptr();
+    for i in 0..count {
+        unsafe {
+            *table.get_unchecked_mut(i) = pack_v4(*p, *p.add(1), *p.add(2), *p.add(3), 0, 0);
+            p = p.add(4);
+        }
     }
 }
 
 fn load_v4_gray_selective(table: &mut [V4Entry; CODEBOOK_SIZE], payload: &[u8]) {
+    let len = payload.len();
+    let base = payload.as_ptr();
     let mut off = 0usize;
     let mut idx = 0usize;
-    while idx < CODEBOOK_SIZE && off + 4 <= payload.len() {
+    while idx < CODEBOOK_SIZE && off + 4 <= len {
         let mut mask = be32(payload, off);
         off += 4;
-        for _ in 0..32 {
-            if idx >= CODEBOOK_SIZE {
-                break;
-            }
-            if (mask & 0x8000_0000) != 0 {
-                if off + 4 > payload.len() {
+        if mask == 0 {
+            idx += 32;
+            continue;
+        }
+        let end_idx = (idx + 32).min(CODEBOOK_SIZE);
+        let mut bit_idx = idx;
+        while mask != 0 && bit_idx < end_idx {
+            if (mask as i32) < 0 {
+                if off + 4 > len {
                     return;
                 }
-                table[idx] = pack_v4(
-                    payload[off],
-                    payload[off + 1],
-                    payload[off + 2],
-                    payload[off + 3],
-                    0,
-                    0,
-                );
+                unsafe {
+                    let p = base.add(off);
+                    *table.get_unchecked_mut(bit_idx) =
+                        pack_v4(*p, *p.add(1), *p.add(2), *p.add(3), 0, 0);
+                }
                 off += 4;
             }
             mask <<= 1;
-            idx += 1;
+            bit_idx += 1;
         }
+        idx += 32;
     }
 }
 
 fn load_v1_gray_full(table: &mut [V1Entry; CODEBOOK_SIZE], payload: &[u8]) {
     let count = (payload.len() / 4).min(CODEBOOK_SIZE);
-    let mut off = 0usize;
-    for slot in &mut table[..count] {
-        *slot = pack_v1(
-            payload[off],
-            payload[off + 1],
-            payload[off + 2],
-            payload[off + 3],
-            0,
-            0,
-        );
-        off += 4;
+    let mut p = payload.as_ptr();
+    for i in 0..count {
+        unsafe {
+            *table.get_unchecked_mut(i) = pack_v1(*p, *p.add(1), *p.add(2), *p.add(3), 0, 0);
+            p = p.add(4);
+        }
     }
 }
 
 fn load_v1_gray_selective(table: &mut [V1Entry; CODEBOOK_SIZE], payload: &[u8]) {
+    let len = payload.len();
+    let base = payload.as_ptr();
     let mut off = 0usize;
     let mut idx = 0usize;
-    while idx < CODEBOOK_SIZE && off + 4 <= payload.len() {
+    while idx < CODEBOOK_SIZE && off + 4 <= len {
         let mut mask = be32(payload, off);
         off += 4;
-        for _ in 0..32 {
-            if idx >= CODEBOOK_SIZE {
-                break;
-            }
-            if (mask & 0x8000_0000) != 0 {
-                if off + 4 > payload.len() {
+        if mask == 0 {
+            idx += 32;
+            continue;
+        }
+        let end_idx = (idx + 32).min(CODEBOOK_SIZE);
+        let mut bit_idx = idx;
+        while mask != 0 && bit_idx < end_idx {
+            if (mask as i32) < 0 {
+                if off + 4 > len {
                     return;
                 }
-                table[idx] = pack_v1(
-                    payload[off],
-                    payload[off + 1],
-                    payload[off + 2],
-                    payload[off + 3],
-                    0,
-                    0,
-                );
+                unsafe {
+                    let p = base.add(off);
+                    *table.get_unchecked_mut(bit_idx) =
+                        pack_v1(*p, *p.add(1), *p.add(2), *p.add(3), 0, 0);
+                }
                 off += 4;
             }
             mask <<= 1;
-            idx += 1;
+            bit_idx += 1;
         }
+        idx += 32;
     }
 }
 
@@ -479,6 +495,36 @@ impl<'a> BitReader<'a> {
         let b = self.data[self.off];
         self.off += 1;
         Some(b)
+    }
+}
+
+#[inline(always)]
+unsafe fn read_be32_ptr(ptr: *const u8) -> u32 {
+    #[cfg(target_endian = "big")]
+    {
+        if ((ptr as usize) & 3) == 0 {
+            return unsafe { ptr.cast::<u32>().read() };
+        }
+    }
+    unsafe {
+        ((*ptr as u32) << 24)
+            | ((*ptr.add(1) as u32) << 16)
+            | ((*ptr.add(2) as u32) << 8)
+            | (*ptr.add(3) as u32)
+    }
+}
+
+#[inline(always)]
+unsafe fn write_u32_pair(row_ptr: *mut u32, u32_off: usize, packed: u32) {
+    #[cfg(target_endian = "big")]
+    unsafe {
+        row_ptr.add(u32_off).write(packed);
+    }
+    #[cfg(target_endian = "little")]
+    unsafe {
+        let p = row_ptr.add(u32_off) as *mut u16;
+        p.write((packed >> 16) as u16);
+        p.add(1).write(packed as u16);
     }
 }
 
@@ -554,7 +600,12 @@ fn draw_v4_block(
     i2: u8,
     i3: u8,
 ) {
-    if x + 4 <= x1 && y + 4 <= y1 && (x & 1) == 0 && ((dst.as_ptr() as usize) & 3) == 0 && (stride & 1) == 0 {
+    if x + 4 <= x1
+        && y + 4 <= y1
+        && (x & 1) == 0
+        && ((dst.as_ptr() as usize) & 3) == 0
+        && (stride & 1) == 0
+    {
         let r0 = y * stride + x;
         let r1 = r0 + stride;
         let r2 = r1 + stride;
@@ -596,7 +647,12 @@ fn draw_v1_block(
     idx: u8,
 ) {
     let e = cb.v1[idx as usize];
-    if x + 4 <= x1 && y + 4 <= y1 && (x & 1) == 0 && ((dst.as_ptr() as usize) & 3) == 0 && (stride & 1) == 0 {
+    if x + 4 <= x1
+        && y + 4 <= y1
+        && (x & 1) == 0
+        && ((dst.as_ptr() as usize) & 3) == 0
+        && (stride & 1) == 0
+    {
         let r0 = y * stride + x;
         let r1 = r0 + stride;
         let r2 = r1 + stride;
@@ -618,24 +674,12 @@ fn draw_v1_block(
 }
 
 #[inline(always)]
-fn write_pair_ptr(dst_ptr: *mut u16, idx: usize, packed: u32) {
-    #[cfg(target_endian = "big")]
-    unsafe {
-        (dst_ptr.add(idx) as *mut u32).write(packed);
-    }
-    #[cfg(target_endian = "little")]
-    unsafe {
-        dst_ptr.add(idx).write((packed >> 16) as u16);
-        dst_ptr.add(idx + 1).write(packed as u16);
-    }
-}
-
-#[inline(always)]
-unsafe fn draw_v4_fast(
+unsafe fn draw_v4_row_ptr(
     cb: &StripCodebook,
-    dst_ptr: *mut u16,
-    stride: usize,
-    r0: usize,
+    row_ptr: *mut u32,
+    s1: usize,
+    s2: usize,
+    s3: usize,
     i0: u8,
     i1: u8,
     i2: u8,
@@ -646,35 +690,36 @@ unsafe fn draw_v4_fast(
         let e1 = cb.v4.get_unchecked(i1 as usize);
         let e2 = cb.v4.get_unchecked(i2 as usize);
         let e3 = cb.v4.get_unchecked(i3 as usize);
-        let r1 = r0 + stride;
-        let r2 = r1 + stride;
-        let r3 = r2 + stride;
-        write_pair_ptr(dst_ptr, r0, e0.top);
-        write_pair_ptr(dst_ptr, r0 + 2, e1.top);
-        write_pair_ptr(dst_ptr, r1, e0.bot);
-        write_pair_ptr(dst_ptr, r1 + 2, e1.bot);
-        write_pair_ptr(dst_ptr, r2, e2.top);
-        write_pair_ptr(dst_ptr, r2 + 2, e3.top);
-        write_pair_ptr(dst_ptr, r3, e2.bot);
-        write_pair_ptr(dst_ptr, r3 + 2, e3.bot);
+        write_u32_pair(row_ptr, 0, e0.top);
+        write_u32_pair(row_ptr, 1, e1.top);
+        write_u32_pair(row_ptr, s1, e0.bot);
+        write_u32_pair(row_ptr, s1 + 1, e1.bot);
+        write_u32_pair(row_ptr, s2, e2.top);
+        write_u32_pair(row_ptr, s2 + 1, e3.top);
+        write_u32_pair(row_ptr, s3, e2.bot);
+        write_u32_pair(row_ptr, s3 + 1, e3.bot);
     }
 }
 
 #[inline(always)]
-unsafe fn draw_v1_fast(cb: &StripCodebook, dst_ptr: *mut u16, stride: usize, r0: usize, idx: u8) {
+unsafe fn draw_v1_row_ptr(
+    cb: &StripCodebook,
+    row_ptr: *mut u32,
+    s1: usize,
+    s2: usize,
+    s3: usize,
+    idx: u8,
+) {
     unsafe {
         let e = cb.v1.get_unchecked(idx as usize);
-        let r1 = r0 + stride;
-        let r2 = r1 + stride;
-        let r3 = r2 + stride;
-        write_pair_ptr(dst_ptr, r0, e.tl);
-        write_pair_ptr(dst_ptr, r0 + 2, e.tr);
-        write_pair_ptr(dst_ptr, r1, e.tl);
-        write_pair_ptr(dst_ptr, r1 + 2, e.tr);
-        write_pair_ptr(dst_ptr, r2, e.bl);
-        write_pair_ptr(dst_ptr, r2 + 2, e.br);
-        write_pair_ptr(dst_ptr, r3, e.bl);
-        write_pair_ptr(dst_ptr, r3 + 2, e.br);
+        write_u32_pair(row_ptr, 0, e.tl);
+        write_u32_pair(row_ptr, 1, e.tr);
+        write_u32_pair(row_ptr, s1, e.tl);
+        write_u32_pair(row_ptr, s1 + 1, e.tr);
+        write_u32_pair(row_ptr, s2, e.bl);
+        write_u32_pair(row_ptr, s2 + 1, e.br);
+        write_u32_pair(row_ptr, s3, e.bl);
+        write_u32_pair(row_ptr, s3 + 1, e.br);
     }
 }
 
@@ -694,7 +739,11 @@ fn can_use_fast_4x4(
         && ((y1 - y0) & 3) == 0
         && (stride & 1) == 0
         && ((dst.as_ptr() as usize) & 3) == 0
-        && (y1 == 0 || (y1 - 1).checked_mul(stride).and_then(|r| r.checked_add(x1)).is_some_and(|end| end <= dst.len()))
+        && (y1 == 0
+            || (y1 - 1)
+                .checked_mul(stride)
+                .and_then(|r| r.checked_add(x1))
+                .is_some_and(|end| end <= dst.len()))
 }
 
 fn decode_intra_vectors(
@@ -707,35 +756,69 @@ fn decode_intra_vectors(
     x1: usize,
     y1: usize,
 ) {
-    let mut br = BitReader::new(payload);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
     if can_use_fast_4x4(dst, stride, x0, y0, x1, y1) {
-        let dst_ptr = dst.as_mut_ptr();
-        let row_step = stride * 4;
-        let mut row_base = y0 * stride;
-        let mut y = y0;
-        while y < y1 {
-            let mut x = x0;
-            while x < x1 {
-                let Some(bit) = br.next_bit() else { return };
-                if bit != 0 {
-                    let (Some(i0), Some(i1), Some(i2), Some(i3)) =
-                        (br.next_u8(), br.next_u8(), br.next_u8(), br.next_u8())
-                    else {
+        let mut ptr = payload.as_ptr();
+        let end = unsafe { ptr.add(payload.len()) };
+        let mut bits = 0u32;
+        let mut rem = 0u32;
+
+        let s1 = stride >> 1;
+        let s2 = stride;
+        let s3 = s1 + s2;
+        let blocks_x = (x1 - x0) >> 2;
+        let blocks_y = (y1 - y0) >> 2;
+        let row_advance = (stride << 1) - ((x1 - x0) >> 1);
+        let mut row_ptr =
+            unsafe { (dst.as_mut_ptr() as *mut u32).add((y0 * stride + x0) >> 1) };
+
+        for _ in 0..blocks_y {
+            for _ in 0..blocks_x {
+                if rem == 0 {
+                    if (end as usize) - (ptr as usize) < 4 {
                         return;
-                    };
-                    unsafe { draw_v4_fast(cb, dst_ptr, stride, row_base + x, i0, i1, i2, i3) };
-                } else {
-                    let Some(idx) = br.next_u8() else { return };
-                    unsafe { draw_v1_fast(cb, dst_ptr, stride, row_base + x, idx) };
+                    }
+                    bits = unsafe { read_be32_ptr(ptr) };
+                    ptr = unsafe { ptr.add(4) };
+                    rem = 32;
                 }
-                x += 4;
+                let is_v4 = (bits as i32) < 0;
+                bits <<= 1;
+                rem -= 1;
+
+                if is_v4 {
+                    if (end as usize) - (ptr as usize) < 4 {
+                        return;
+                    }
+                    unsafe {
+                        let i0 = *ptr;
+                        let i1 = *ptr.add(1);
+                        let i2 = *ptr.add(2);
+                        let i3 = *ptr.add(3);
+                        ptr = ptr.add(4);
+                        draw_v4_row_ptr(cb, row_ptr, s1, s2, s3, i0, i1, i2, i3);
+                    }
+                } else {
+                    if ptr >= end {
+                        return;
+                    }
+                    unsafe {
+                        let idx = *ptr;
+                        ptr = ptr.add(1);
+                        draw_v1_row_ptr(cb, row_ptr, s1, s2, s3, idx);
+                    }
+                }
+                row_ptr = unsafe { row_ptr.add(2) };
             }
-            row_base += row_step;
-            y += 4;
+            row_ptr = unsafe { row_ptr.add(row_advance) };
         }
         return;
     }
 
+    let mut br = BitReader::new(payload);
     let mut y = y0;
     while y < y1 {
         let mut x = x0;
@@ -768,38 +851,83 @@ fn decode_inter_vectors(
     x1: usize,
     y1: usize,
 ) {
-    let mut br = BitReader::new(payload);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
     if can_use_fast_4x4(dst, stride, x0, y0, x1, y1) {
-        let dst_ptr = dst.as_mut_ptr();
-        let row_step = stride * 4;
-        let mut row_base = y0 * stride;
-        let mut y = y0;
-        while y < y1 {
-            let mut x = x0;
-            while x < x1 {
-                let Some(b1) = br.next_bit() else { return };
-                if b1 != 0 {
-                    let Some(b2) = br.next_bit() else { return };
-                    if b2 != 0 {
-                        let (Some(i0), Some(i1), Some(i2), Some(i3)) =
-                            (br.next_u8(), br.next_u8(), br.next_u8(), br.next_u8())
-                        else {
+        let mut ptr = payload.as_ptr();
+        let end = unsafe { ptr.add(payload.len()) };
+        let mut bits = 0u32;
+        let mut rem = 0u32;
+
+        let s1 = stride >> 1;
+        let s2 = stride;
+        let s3 = s1 + s2;
+        let blocks_x = (x1 - x0) >> 2;
+        let blocks_y = (y1 - y0) >> 2;
+        let row_advance = (stride << 1) - ((x1 - x0) >> 1);
+        let mut row_ptr =
+            unsafe { (dst.as_mut_ptr() as *mut u32).add((y0 * stride + x0) >> 1) };
+
+        for _ in 0..blocks_y {
+            for _ in 0..blocks_x {
+                if rem == 0 {
+                    if (end as usize) - (ptr as usize) < 4 {
+                        return;
+                    }
+                    bits = unsafe { read_be32_ptr(ptr) };
+                    ptr = unsafe { ptr.add(4) };
+                    rem = 32;
+                }
+                let coded = (bits as i32) < 0;
+                bits <<= 1;
+                rem -= 1;
+
+                if coded {
+                    if rem == 0 {
+                        if (end as usize) - (ptr as usize) < 4 {
                             return;
-                        };
-                        unsafe { draw_v4_fast(cb, dst_ptr, stride, row_base + x, i0, i1, i2, i3) };
+                        }
+                        bits = unsafe { read_be32_ptr(ptr) };
+                        ptr = unsafe { ptr.add(4) };
+                        rem = 32;
+                    }
+                    let is_v4 = (bits as i32) < 0;
+                    bits <<= 1;
+                    rem -= 1;
+
+                    if is_v4 {
+                        if (end as usize) - (ptr as usize) < 4 {
+                            return;
+                        }
+                        unsafe {
+                            let i0 = *ptr;
+                            let i1 = *ptr.add(1);
+                            let i2 = *ptr.add(2);
+                            let i3 = *ptr.add(3);
+                            ptr = ptr.add(4);
+                            draw_v4_row_ptr(cb, row_ptr, s1, s2, s3, i0, i1, i2, i3);
+                        }
                     } else {
-                        let Some(idx) = br.next_u8() else { return };
-                        unsafe { draw_v1_fast(cb, dst_ptr, stride, row_base + x, idx) };
+                        if ptr >= end {
+                            return;
+                        }
+                        unsafe {
+                            let idx = *ptr;
+                            ptr = ptr.add(1);
+                            draw_v1_row_ptr(cb, row_ptr, s1, s2, s3, idx);
+                        }
                     }
                 }
-                x += 4;
+                row_ptr = unsafe { row_ptr.add(2) };
             }
-            row_base += row_step;
-            y += 4;
+            row_ptr = unsafe { row_ptr.add(row_advance) };
         }
         return;
     }
 
+    let mut br = BitReader::new(payload);
     let mut y = y0;
     while y < y1 {
         let mut x = x0;
@@ -835,28 +963,41 @@ fn decode_all_v1_vectors(
     x1: usize,
     y1: usize,
 ) {
-    let mut off = 0usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
     if can_use_fast_4x4(dst, stride, x0, y0, x1, y1) {
-        let dst_ptr = dst.as_mut_ptr();
-        let row_step = stride * 4;
-        let mut row_base = y0 * stride;
-        let mut y = y0;
-        while y < y1 {
-            let mut x = x0;
-            while x < x1 {
-                if off >= payload.len() {
+        let mut ptr = payload.as_ptr();
+        let end = unsafe { ptr.add(payload.len()) };
+
+        let s1 = stride >> 1;
+        let s2 = stride;
+        let s3 = s1 + s2;
+        let blocks_x = (x1 - x0) >> 2;
+        let blocks_y = (y1 - y0) >> 2;
+        let row_advance = (stride << 1) - ((x1 - x0) >> 1);
+        let mut row_ptr =
+            unsafe { (dst.as_mut_ptr() as *mut u32).add((y0 * stride + x0) >> 1) };
+
+        for _ in 0..blocks_y {
+            for _ in 0..blocks_x {
+                if ptr >= end {
                     return;
                 }
-                unsafe { draw_v1_fast(cb, dst_ptr, stride, row_base + x, *payload.get_unchecked(off)) };
-                off += 1;
-                x += 4;
+                unsafe {
+                    let idx = *ptr;
+                    ptr = ptr.add(1);
+                    draw_v1_row_ptr(cb, row_ptr, s1, s2, s3, idx);
+                    row_ptr = row_ptr.add(2);
+                }
             }
-            row_base += row_step;
-            y += 4;
+            row_ptr = unsafe { row_ptr.add(row_advance) };
         }
         return;
     }
 
+    let mut off = 0usize;
     let mut y = y0;
     while y < y1 {
         let mut x = x0;

@@ -152,6 +152,59 @@ pub fn transfer_blocking(level: Level, dst_addr: usize, src_addr: usize, len_byt
     }
 }
 
+/// Transfers `rows` strided rows of `row_bytes` each using SCU Direct Mode DMA (avoiding
+/// SCU Rev 2.1 Indirect Mode errata).
+///
+/// Returns `false` without transferring if `src_base` or `dst_base` lies in LWRAM so callers
+/// can fall back cleanly to SH-2 CPU-DMAC. Returns `true` on completion.
+pub fn transfer_2d_blocking(
+    level: Level,
+    dst_base: usize,
+    dst_pitch: usize,
+    src_base: usize,
+    src_pitch: usize,
+    row_bytes: usize,
+    rows: usize,
+) -> bool {
+    if row_bytes == 0 || rows == 0 {
+        return true;
+    }
+    if is_lwram(src_base) || is_lwram(dst_base) {
+        return false;
+    }
+
+    if level == Level::Level2 {
+        wait(Level::Level1);
+    }
+    wait(level);
+    stop(level);
+
+    let base = level.base();
+    unsafe {
+        // +4 read stride (bit 8), +2 write stride for B-Bus (bits 2:0 = 1)
+        write_volatile((base + REG_DNAD) as *mut u32, 0x0000_0101);
+        // Direct mode | RUP (0x10000) | WUP (0x100) | immediate start factor (7)
+        write_volatile((base + REG_DNMD) as *mut u32, 0x0001_0107);
+    }
+
+    let mut src_row = cache::uncached_addr(src_base);
+    let mut dst_row = dst_base;
+    for _ in 0..rows {
+        unsafe {
+            write_volatile((base + REG_DNR) as *mut u32, src_row as u32);
+            write_volatile((base + REG_DNW) as *mut u32, dst_row as u32);
+            write_volatile((base + REG_DNC) as *mut u32, row_bytes as u32);
+            write_volatile((base + REG_DNEN) as *mut u32, 0x0000_0101);
+        }
+        wait(level);
+        stop(level);
+        src_row += src_pitch;
+        dst_row += dst_pitch;
+    }
+
+    true
+}
+
 /// Starts an asynchronous SCU Indirect Mode DMA transfer table without waiting.
 ///
 /// `entries` must remain valid and unmodified until completion, and its final entry must have

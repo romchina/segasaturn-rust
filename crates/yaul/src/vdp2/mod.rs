@@ -990,21 +990,34 @@ pub fn blit_rgb1555_rect_to_bank(
         && ((src.as_ptr() as usize) & 3) == 0;
 
     if aligned_u32 {
-        let pairs = max_w / 2;
-        for y in 0..max_h {
-            let src_off = y * src_stride;
-            if src_off + max_w > src.len() {
-                break;
-            }
-            let src_row = unsafe { src.as_ptr().add(src_off) as *const u32 };
-            let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u32;
-            unsafe {
-                crate::cpu::dmac::transfer_u32(
-                    crate::cpu::dmac::Channel::Ch1,
-                    dst_row,
-                    src_row,
-                    pairs,
-                );
+        let rows = max_h.min(if src.len() >= max_w {
+            (src.len() - max_w) / src_stride + 1
+        } else {
+            0
+        });
+        let dst_start = base + (dst_y * BITMAP_STRIDE + dst_x) * 2;
+        if !crate::scu::dma::transfer_2d_blocking(
+            crate::scu::dma::Level::Level0,
+            dst_start,
+            BITMAP_STRIDE * 2,
+            src.as_ptr() as usize,
+            src_stride * 2,
+            max_w * 2,
+            rows,
+        ) {
+            let pairs = max_w / 2;
+            for y in 0..rows {
+                let src_off = y * src_stride;
+                let src_row = unsafe { src.as_ptr().add(src_off) as *const u32 };
+                let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u32;
+                unsafe {
+                    crate::cpu::dmac::transfer_u32(
+                        crate::cpu::dmac::Channel::Ch1,
+                        dst_row,
+                        src_row,
+                        pairs,
+                    );
+                }
             }
         }
     } else {
@@ -1047,21 +1060,35 @@ pub fn blit_rgb1555_bytes_to_bank(
         && ((be_bytes.as_ptr() as usize) & 3) == 0;
 
     if aligned_u32 {
-        let pairs = max_w / 2;
-        for y in 0..max_h {
-            let src_off = y * row_bytes;
-            if src_off + max_w * 2 > be_bytes.len() {
-                break;
-            }
-            let src_row = unsafe { be_bytes.as_ptr().add(src_off) as *const u32 };
-            let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u32;
-            unsafe {
-                crate::cpu::dmac::transfer_u32(
-                    crate::cpu::dmac::Channel::Ch1,
-                    dst_row,
-                    src_row,
-                    pairs,
-                );
+        let copy_bytes = max_w * 2;
+        let rows = max_h.min(if be_bytes.len() >= copy_bytes {
+            (be_bytes.len() - copy_bytes) / row_bytes + 1
+        } else {
+            0
+        });
+        let dst_start = base + (dst_y * BITMAP_STRIDE + dst_x) * 2;
+        if !crate::scu::dma::transfer_2d_blocking(
+            crate::scu::dma::Level::Level0,
+            dst_start,
+            BITMAP_STRIDE * 2,
+            be_bytes.as_ptr() as usize,
+            row_bytes,
+            copy_bytes,
+            rows,
+        ) {
+            let pairs = max_w / 2;
+            for y in 0..rows {
+                let src_off = y * row_bytes;
+                let src_row = unsafe { be_bytes.as_ptr().add(src_off) as *const u32 };
+                let dst_row = (base + ((dst_y + y) * BITMAP_STRIDE + dst_x) * 2) as *mut u32;
+                unsafe {
+                    crate::cpu::dmac::transfer_u32(
+                        crate::cpu::dmac::Channel::Ch1,
+                        dst_row,
+                        src_row,
+                        pairs,
+                    );
+                }
             }
         }
     } else {

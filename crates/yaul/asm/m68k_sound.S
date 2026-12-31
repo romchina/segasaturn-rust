@@ -45,6 +45,9 @@ _vectors:
 .equ MB_DSP_RING_NZ,  0x30
 .equ MB_EFREG_RAW_L,  0x32
 .equ MB_EFREG_RAW_R,  0x34
+.equ MB_EG_ACTIVE_LO, 0x36      /* Bitmask: slots 0..15 with real SCSP EG[4:0] < 0x1F */
+.equ MB_EG_ACTIVE_HI, 0x38      /* Bitmask: slots 16..31 with real SCSP EG[4:0] < 0x1F */
+.equ MB_SLOT0_RAW_MON, 0x3A     /* Raw SCSP_MSLC_CA & 0x07FF for slot 0: CA|SGC|EG */
 
 .equ MB_CMD_SEQ,      0x40
 .equ MB_OPCODE,       0x42
@@ -526,26 +529,95 @@ _wait_one_sample:
 .Lwait_sample_done:
     rts
 
-/* Poll MSLC/CA for slots 0..7 and publish 4-bit CA words to mailbox.
+/* Poll MSLC/CA for slots 0..7 (plus rotating 8-slot EG monitor bank across slots 8..31)
+ * and publish 4-bit CA words, 32-bit live EG active mask (EG[4:0] < 0x1F), and raw slot 0
+ * monitor word (CA[10:7] | SGC[6:5] | EG[4:0]) to mailbox.
  * Wait two 44.1 kHz sample IRQs after writing MSLC so real YMF292-F hardware completes
- * at least one full 32-slot pass before reading back CA, then park MSLC back on slot 0. */
+ * at least one full 32-slot pass before reading back CA/EG, then park MSLC back on slot 0.
+ * Preserves %d2-%d6 and %a5-%a6. */
 _poll_slot_cas:
+    movem.l %d2-%d4, -(%sp)
     lea     MB_SLOT_CA(%a5), %a1
     moveq   #0, %d1
+    moveq   #0, %d2
+    moveq   #1, %d3
     moveq   #7, %d7
 .Lpoll_ca_loop:
     move.w  %d1, SCSP_MSLC_CA(%a6)
     move.w  %d1, -(%sp)
-    bsr.s   _wait_one_sample
-    bsr.s   _wait_one_sample
+    bsr     _wait_one_sample
+    bsr     _wait_one_sample
     move.w  (%sp)+, %d1
     move.w  SCSP_MSLC_CA(%a6), %d0
+    tst.w   %d1
+    bne.s   .Lpoll_ca_not0
+    move.w  %d0, %d4
+    andi.w  #0x07FF, %d4
+    move.w  %d4, MB_SLOT0_RAW_MON(%a5)
+.Lpoll_ca_not0:
+    move.w  %d0, %d4
+    andi.w  #0x001F, %d4
+    cmpi.w  #0x001F, %d4
+    bhs.s   .Lpoll_ca_eg_off
+    or.w    %d3, %d2
+.Lpoll_ca_eg_off:
     lsr.w   #7, %d0
     andi.w  #0x000F, %d0
     move.w  %d0, (%a1)+
+    add.w   %d3, %d3
     add.w   #0x0800, %d1
     dbra    %d7, .Lpoll_ca_loop
+
+    andi.w  #0xFF00, MB_EG_ACTIVE_LO(%a5)
+    or.w    %d2, MB_EG_ACTIVE_LO(%a5)
+
+    /* Rotating 8-slot EG monitor bank across slots 8..31 keyed off Timer A ticks & 3. */
+    move.w  MB_TIMER_TICKS+2(%a5), %d4
+    andi.w  #0x0003, %d4
+    beq.w   .Lpoll_ca_park
+
+    move.w  %d4, %d1
+    lsl.w   #7, %d1
+    lsl.w   #7, %d1             /* bank 1->0x4000, 2->0x8000, 3->0xC000 */
+    moveq   #0, %d2
+    moveq   #1, %d3
+    moveq   #7, %d7
+.Lpoll_eg_loop:
+    move.w  %d1, SCSP_MSLC_CA(%a6)
+    move.w  %d1, -(%sp)
+    bsr     _wait_one_sample
+    bsr     _wait_one_sample
+    move.w  (%sp)+, %d1
+    move.w  SCSP_MSLC_CA(%a6), %d0
+    andi.w  #0x001F, %d0
+    cmpi.w  #0x001F, %d0
+    bhs.s   .Lpoll_eg_off
+    or.w    %d3, %d2
+.Lpoll_eg_off:
+    add.w   %d3, %d3
+    add.w   #0x0800, %d1
+    dbra    %d7, .Lpoll_eg_loop
+
+    cmpi.w  #1, %d4
+    bne.s   .Lpoll_eg_chk2
+    lsl.w   #8, %d2
+    andi.w  #0x00FF, MB_EG_ACTIVE_LO(%a5)
+    or.w    %d2, MB_EG_ACTIVE_LO(%a5)
+    bra.s   .Lpoll_ca_park
+.Lpoll_eg_chk2:
+    cmpi.w  #2, %d4
+    bne.s   .Lpoll_eg_bank3
+    andi.w  #0xFF00, MB_EG_ACTIVE_HI(%a5)
+    or.w    %d2, MB_EG_ACTIVE_HI(%a5)
+    bra.s   .Lpoll_ca_park
+.Lpoll_eg_bank3:
+    lsl.w   #8, %d2
+    andi.w  #0x00FF, MB_EG_ACTIVE_HI(%a5)
+    or.w    %d2, MB_EG_ACTIVE_HI(%a5)
+
+.Lpoll_ca_park:
     move.w  #0x0000, SCSP_MSLC_CA(%a6)
+    movem.l (%sp)+, %d2-%d4
     rts
 
 /*

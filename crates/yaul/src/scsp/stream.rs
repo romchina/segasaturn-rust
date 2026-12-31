@@ -286,6 +286,12 @@ impl PcmStream {
         self.last_ca
     }
 
+    /// Current write cursor (in samples) inside the SCSP streaming ring buffer.
+    #[inline(always)]
+    pub fn write_pos(&self) -> usize {
+        self.write_pos
+    }
+
     /// Zeroes the Sound RAM ring buffer and resets all stream tracking cursors.
     ///
     /// Call only while the SCSP slot is stopped.

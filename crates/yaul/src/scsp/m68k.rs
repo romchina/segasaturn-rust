@@ -39,6 +39,9 @@ const OFF_DSP_WET_LVL: usize = 0x2A;
 const OFF_EFREG_PEAK_L: usize = 0x2C;
 const OFF_EFREG_PEAK_R: usize = 0x2E;
 const OFF_DSP_RING_NZ: usize = 0x30;
+const OFF_EG_ACTIVE_LO: usize = 0x36;
+const OFF_EG_ACTIVE_HI: usize = 0x38;
+const OFF_SLOT0_RAW_MON: usize = 0x3A;
 
 const OFF_CMD_SEQ: usize = 0x40;
 const OFF_OPCODE: usize = 0x42;
@@ -220,6 +223,8 @@ pub struct Telemetry {
     pub efreg_peak_l: u16,
     pub efreg_peak_r: u16,
     pub dsp_ring_activity: u16,
+    pub eg_active_mask: u32,
+    pub slot0_mon: u16,
 }
 
 /// Error returned when booting or issuing mailbox commands to the M68EC000 driver.
@@ -580,6 +585,9 @@ impl SoundDriver {
             efreg_peak_l: read_mb_u16(OFF_EFREG_PEAK_L),
             efreg_peak_r: read_mb_u16(OFF_EFREG_PEAK_R),
             dsp_ring_activity: read_mb_u16(OFF_DSP_RING_NZ),
+            eg_active_mask: ((read_mb_u16(OFF_EG_ACTIVE_HI) as u32) << 16)
+                | (read_mb_u16(OFF_EG_ACTIVE_LO) as u32),
+            slot0_mon: read_mb_u16(OFF_SLOT0_RAW_MON),
         }
     }
 }

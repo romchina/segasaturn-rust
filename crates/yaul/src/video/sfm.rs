@@ -30,7 +30,6 @@ const RING_BUF_BYTES: usize = 256 * 1024; // 128 CD sectors in LWRAM
 const MAX_CANVAS_W: usize = 320;
 const MAX_CANVAS_H: usize = 240;
 const AUDIO_RAM_OFFSET: u32 = 0x0002_0000;
-const AUDIO_PREROLL_BYTES: usize = 11_024;
 const AUDIO_RESUME_PREROLL_BYTES: usize = 4_096;
 const AUDIO_LOW_WATER_SAMPLES: u32 = 8_192; // Keep >= 2 CA blocks (~0.37s @ 22050 Hz) queued
 const DEFAULT_AUDIO_SLOT: u8 = 0;
@@ -146,6 +145,8 @@ pub struct SfmStats {
     pub ring_buffered_bytes: usize,
     pub audio_bytes_fed: u32,
     pub audio_ca: u8,
+    pub audio_in_flight: u32,
+    pub audio_write_pos: u32,
     pub video_underruns: u32,
     pub audio_underruns: u32,
     pub finished: bool,
@@ -357,9 +358,14 @@ impl SfmPlayer {
 
     /// Returns live streaming telemetry.
     pub fn stats(&self) -> SfmStats {
-        let (audio_ca, audio_underruns) = match &self.audio {
-            Some(a) => (a.ca(), a.underruns()),
-            None => (0, 0),
+        let (audio_ca, audio_in_flight, audio_write_pos, audio_underruns) = match &self.audio {
+            Some(a) => (
+                a.ca(),
+                a.in_flight_samples(),
+                a.write_pos() as u32,
+                a.underruns(),
+            ),
+            None => (0, 0, 0, 0),
         };
         SfmStats {
             frames_decoded: self.frames_decoded,
@@ -369,6 +375,8 @@ impl SfmPlayer {
             ring_buffered_bytes: self.ring_len,
             audio_bytes_fed: self.audio_bytes_fed,
             audio_ca,
+            audio_in_flight,
+            audio_write_pos,
             video_underruns: self.video_underruns,
             audio_underruns,
             finished: self.finished,
@@ -410,36 +418,41 @@ impl SfmPlayer {
         // 3. Consume any ready AudioPcm packets (and wait to decode video until due).
         self.pump_audio_packets()?;
 
-        // 4. Start SCSP stream once preroll buffer is filled (or at EOF).
+        // 4. Start SCSP stream on resume (`frames_decoded > 0`) or 0-frame audio-only EOS.
+        // On initial start (`frames_decoded == 0`), wait until Frame 0 is decoded & blitted
+        // below so SCSP preroll is never burned during keyframe decode.
         if !self.audio_started {
             if let (Some(a), Some(drv)) = (&mut self.audio, driver.as_deref_mut()) {
-                let target_preroll = if self.frames_decoded == 0 {
-                    AUDIO_PREROLL_BYTES
-                } else {
-                    AUDIO_RESUME_PREROLL_BYTES
-                };
-                let threshold = target_preroll
-                    .min(self.header.total_audio_bytes as usize)
-                    .min(20_480);
-                if a.total_written() as usize >= threshold || self.eos_reached {
-                    if self.eos_reached && a.total_written() == 0 {
-                        // Resumed after EOS with all real audio already consumed; skip silence drain.
-                        self.audio_started = true;
-                        self.audio_eos_drain = DEFAULT_RING_SAMPLES as usize;
-                    } else {
-                        let _ = a.start(drv, 7, 0);
-                        self.audio_started = true;
-                    }
-                    let now = vdp::vblank_count();
-                    if self.frames_decoded == 0 {
-                        self.start_vblank = now;
-                    } else {
+                if self.frames_decoded > 0 {
+                    let threshold = AUDIO_RESUME_PREROLL_BYTES
+                        .min(self.header.total_audio_bytes as usize)
+                        .min(20_480);
+                    if a.total_written() as usize >= threshold || self.eos_reached {
+                        if self.eos_reached && a.total_written() == 0 {
+                            // Resumed after EOS with all real audio already consumed; skip silence drain.
+                            self.audio_started = true;
+                            self.audio_eos_drain = DEFAULT_RING_SAMPLES as usize;
+                        } else {
+                            let _ = a.start(drv, 7, 0);
+                            self.audio_started = true;
+                        }
+                        let now = vdp::vblank_count();
                         let frames_vb = ((self.frames_decoded as u64)
                             * (self.vblanks_per_sec as u64)
                             * (self.header.fps_den as u64))
                             / (self.header.fps_num as u64);
                         self.start_vblank = now.wrapping_sub(frames_vb as u32);
+                        self.last_frame_vblank = now;
                     }
+                } else if self.eos_reached {
+                    if a.total_written() > 0 {
+                        let _ = a.start(drv, 7, 0);
+                    } else {
+                        self.audio_eos_drain = DEFAULT_RING_SAMPLES as usize;
+                    }
+                    self.audio_started = true;
+                    let now = vdp::vblank_count();
+                    self.start_vblank = now;
                     self.last_frame_vblank = now;
                 }
             } else if self.frames_decoded == 0 {
@@ -468,105 +481,193 @@ impl SfmPlayer {
             return Ok(false);
         }
 
-        // 5. Check frame pacing against VBlank counter.
-        let now_vb = vdp::vblank_count();
-        let elapsed_vb = now_vb.wrapping_sub(self.start_vblank) as u64;
-        let target_frame = (elapsed_vb * (self.header.fps_num as u64))
-            / ((self.vblanks_per_sec as u64) * (self.header.fps_den as u64));
-
+        // 5. Frame pacing & audio-priority catch-up (decode up to 2 frames, skipping intermediate
+        // VDP2 blit when behind >= 2 frames or SCSP audio dips below low-water).
         if self.has_pending_flip {
             return Ok(false);
         }
 
-        // Wait until first frame is ready or scheduled time has arrived.
-        // If SCSP audio buffer dips below low-water (e.g. NTSC 59.826 Hz drift on long clips)
-        // OR if audio is re-prerolling after a mid-FMV pause/resume (`!audio_started && frames_decoded > 0`),
-        // unlock the next video frame early so the interleaved audio packet behind it feeds SCSP
-        // without deadlocking or underrunning.
-        let audio_needs_data = self.audio.as_ref().is_some_and(|a| {
-            if self.audio_started {
-                a.in_flight_samples() < AUDIO_LOW_WATER_SAMPLES
-            } else {
-                self.frames_decoded > 0
-            }
-        });
-        if self.frames_decoded > 0 && target_frame < (self.frames_decoded as u64) && !audio_needs_data {
-            return Ok(false);
-        }
-
-        // Peek next packet in ring buffer.
-        let Some((kind, payload_len, padded_len)) = self.peek_packet_header() else {
-            if self.cd_state.active && self.frames_decoded > 0 {
-                self.video_underruns = self.video_underruns.saturating_add(1);
-            }
-            return Ok(false);
-        };
-
-        if kind == PKT_END_OF_STREAM {
-            self.consume_ring(8 + padded_len);
-            self.eos_reached = true;
-            return Ok(false);
-        }
-
-        if kind == PKT_AUDIO_PCM {
-            // Audio queue full; wait for next tick without blocking video forever only if space frees.
-            return Ok(false);
-        }
-
-        if kind != PKT_VIDEO_FRAME {
-            // Skip unexpected packet type safely.
-            self.consume_ring(8 + padded_len);
-            return Ok(false);
-        }
-
-        // Ensure complete video packet payload is buffered before decoding.
-        if self.ring_len < 8 + padded_len {
-            if self.frames_decoded > 0 {
-                self.video_underruns = self.video_underruns.saturating_add(1);
-            }
-            return Ok(false);
-        }
-
-        if payload_len > self.video_scratch.len() {
-            self.video_scratch.resize(payload_len, 0);
-        }
-        copy_ring_out(
-            self.ring_ptr,
-            self.ring_tail,
-            8,
-            &mut self.video_scratch[..payload_len],
-        );
-        self.consume_ring(8 + padded_len);
-
-        // Decode into persistent HWRAM canvas (critical for Cinepak interframe skipping!).
-        self.decoder.decode_frame(
-            &self.video_scratch[..payload_len],
-            &mut self.canvas,
-            self.header.width as usize,
-            self.header.height as usize,
-            self.canvas_stride,
-        )?;
-
-        // Blit decoded frame into the inactive VDP2 VRAM bank pair.
         let back_bank = if self.front_bank == VramBank::A0 {
             VramBank::B0
         } else {
             VramBank::A0
         };
-        vdp2::blit_rgb1555_rect_to_bank(
-            back_bank,
-            self.dst_x,
-            self.dst_y,
-            self.header.width as usize,
-            self.header.height as usize,
-            &self.canvas,
-            self.canvas_stride,
-        );
+        let mut decoded_unblitted = false;
 
-        self.frames_decoded += 1;
-        self.last_frame_vblank = now_vb;
-        self.has_pending_flip = true;
-        Ok(true)
+        for catchup in 0..2u8 {
+            if catchup > 0 {
+                self.pump_cd()?;
+                if let (Some(a), Some(drv)) = (&mut self.audio, driver.as_deref()) {
+                    a.poll(drv);
+                }
+                self.flush_pending_audio();
+                self.pump_audio_packets()?;
+            }
+
+            let now_vb = vdp::vblank_count();
+            let elapsed_vb = now_vb.wrapping_sub(self.start_vblank) as u64;
+            let target_frame = (elapsed_vb * (self.header.fps_num as u64))
+                / ((self.vblanks_per_sec as u64) * (self.header.fps_den as u64));
+
+            // Wait until first frame is ready or scheduled time has arrived.
+            // If SCSP audio buffer dips below low-water (e.g. NTSC 59.826 Hz drift on long clips)
+            // OR if audio is re-prerolling after a mid-FMV pause/resume (`!audio_started && frames_decoded > 0`),
+            // unlock the next video frame early so the interleaved audio packet behind it feeds SCSP
+            // without deadlocking or underrunning.
+            let audio_needs_data = self.audio.as_ref().is_some_and(|a| {
+                if self.audio_started {
+                    a.in_flight_samples() < AUDIO_LOW_WATER_SAMPLES
+                } else {
+                    self.frames_decoded > 0
+                }
+            });
+            if self.frames_decoded > 0
+                && target_frame < (self.frames_decoded as u64)
+                && !audio_needs_data
+            {
+                break;
+            }
+
+            // Peek next packet in ring buffer.
+            let Some((kind, payload_len, padded_len)) = self.peek_packet_header() else {
+                if self.cd_state.active && self.frames_decoded > 0 {
+                    self.video_underruns = self.video_underruns.saturating_add(1);
+                }
+                break;
+            };
+
+            if kind == PKT_END_OF_STREAM {
+                self.consume_ring(8 + padded_len);
+                self.eos_reached = true;
+                break;
+            }
+
+            if kind == PKT_AUDIO_PCM {
+                // Audio queue full; wait for next tick without blocking video forever only if space frees.
+                break;
+            }
+
+            if kind != PKT_VIDEO_FRAME {
+                // Skip unexpected packet type safely.
+                self.consume_ring(8 + padded_len);
+                break;
+            }
+
+            // Ensure complete video packet payload is buffered before decoding.
+            if self.ring_len < 8 + padded_len {
+                if self.frames_decoded > 0 {
+                    self.video_underruns = self.video_underruns.saturating_add(1);
+                }
+                break;
+            }
+
+            // Decode directly into the uncached HWRAM alias of `self.canvas` so writing 153.6 KiB
+            // never pollutes SH-2's 4 KiB cache and DRAM is immediately coherent for SCU DMA.
+            let uncached_ptr =
+                crate::cpu::cache::uncached_addr(self.canvas.as_mut_ptr() as usize) as *mut u16;
+            let uncached_canvas =
+                unsafe { slice::from_raw_parts_mut(uncached_ptr, self.canvas.len()) };
+
+            // Zero-copy LWRAM decode when the video packet payload does not wrap past ring end.
+            let payload_start = (self.ring_tail + 8) % RING_BUF_BYTES;
+            if payload_start + payload_len <= RING_BUF_BYTES {
+                let pkt =
+                    unsafe { slice::from_raw_parts(self.ring_ptr.add(payload_start), payload_len) };
+                self.decoder.decode_frame(
+                    pkt,
+                    uncached_canvas,
+                    self.header.width as usize,
+                    self.header.height as usize,
+                    self.canvas_stride,
+                )?;
+            } else {
+                if payload_len > self.video_scratch.len() {
+                    self.video_scratch.resize(payload_len, 0);
+                }
+                copy_ring_out(
+                    self.ring_ptr,
+                    self.ring_tail,
+                    8,
+                    &mut self.video_scratch[..payload_len],
+                );
+                self.decoder.decode_frame(
+                    &self.video_scratch[..payload_len],
+                    uncached_canvas,
+                    self.header.width as usize,
+                    self.header.height as usize,
+                    self.canvas_stride,
+                )?;
+            }
+            self.consume_ring(8 + padded_len);
+
+            self.frames_decoded += 1;
+
+            // Feed the audio packet sitting immediately behind this video frame right away.
+            self.pump_audio_packets()?;
+
+            let behind = target_frame.saturating_sub(self.frames_decoded as u64);
+            let audio_low = self.audio.as_ref().is_some_and(|a| {
+                self.audio_started && a.in_flight_samples() < AUDIO_LOW_WATER_SAMPLES
+            });
+
+            if catchup == 0 && self.frames_decoded > 1 && (behind >= 2 || audio_low) {
+                // Skip redundant intermediate blit so catchup=1 immediately feeds the next audio packet.
+                decoded_unblitted = true;
+                continue;
+            }
+
+            // Blit decoded frame into the inactive VDP2 VRAM bank pair (SCU DMA Level 0 fast path).
+            vdp2::blit_rgb1555_rect_to_bank(
+                back_bank,
+                self.dst_x,
+                self.dst_y,
+                self.header.width as usize,
+                self.header.height as usize,
+                uncached_canvas,
+                self.canvas_stride,
+            );
+
+            let flip_vb = vdp::vblank_count();
+            if !self.audio_started && self.frames_decoded == 1 {
+                if let (Some(a), Some(drv)) = (&mut self.audio, driver.as_deref_mut()) {
+                    if a.total_written() > 0 || self.eos_reached {
+                        let _ = a.start(drv, 7, 0);
+                        self.audio_started = true;
+                        self.start_vblank = flip_vb;
+                        self.last_frame_vblank = flip_vb;
+                    }
+                } else {
+                    self.start_vblank = flip_vb;
+                    self.last_frame_vblank = flip_vb;
+                }
+            } else {
+                self.last_frame_vblank = flip_vb;
+            }
+
+            self.has_pending_flip = true;
+            return Ok(true);
+        }
+
+        if decoded_unblitted {
+            let uncached_ptr =
+                crate::cpu::cache::uncached_addr(self.canvas.as_mut_ptr() as usize) as *mut u16;
+            let uncached_canvas =
+                unsafe { slice::from_raw_parts(uncached_ptr, self.canvas.len()) };
+            vdp2::blit_rgb1555_rect_to_bank(
+                back_bank,
+                self.dst_x,
+                self.dst_y,
+                self.header.width as usize,
+                self.header.height as usize,
+                uncached_canvas,
+                self.canvas_stride,
+            );
+            self.last_frame_vblank = vdp::vblank_count();
+            self.has_pending_flip = true;
+            return Ok(true);
+        }
+
+        Ok(false)
     }
 
     /// Stops CD streaming, silences SCSP audio, and frees LWRAM allocations cleanly.
