@@ -609,3 +609,177 @@ pub mod lwram {
         }
     }
 }
+
+/// Allocator managing Sega Saturn 1 MiB (`0x5A`) / 4 MiB (`0x5C`) Extended RAM Cartridges
+/// mapped at `0x0240_0000` (cached) / `0x2240_0000` (uncached), initialized per `ST-TECH-47`.
+pub mod extram {
+    use super::{HeapStats, RegionAllocator};
+    use crate::cpu::{cache, intc};
+    use core::alloc::Layout;
+    use core::ptr::{read_volatile, write_volatile};
+
+    pub const EXTRAM_CACHED_BASE: usize = 0x0240_0000;
+    pub const EXTRAM_UNCACHED_BASE: usize = 0x2240_0000;
+    pub const CART_ID_ADDR: usize = 0x24FF_FFFF;
+    pub const CART_ENABLE_ADDR: usize = 0x257E_FFFE;
+    pub const SCU_ASR0: usize = 0x25FE_00B0;
+    pub const SCU_AREF: usize = 0x25FE_00B8;
+
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    pub enum CartKind {
+        None,
+        Ram1M,
+        Ram4M,
+    }
+
+    static ALLOCATOR: RegionAllocator = RegionAllocator::new();
+    static mut DETECTED_KIND: CartKind = CartKind::None;
+
+    /// Safely detects and initializes an inserted 1 MiB or 4 MiB Extended RAM Cartridge.
+    /// Does NOT modify `CART_ENABLE_ADDR` or SCU A-Bus registers unless the cartridge ID
+    /// matches `0x5A` (1 MiB) or `0x5C` (4 MiB), leaving Backup RAM carts undisturbed.
+    pub fn init() -> CartKind {
+        let id = unsafe { read_volatile(CART_ID_ADDR as *const u8) };
+        let (kind, size) = match id {
+            0x5C => (CartKind::Ram4M, 4 * 1024 * 1024),
+            0x5A => (CartKind::Ram1M, 512 * 1024), // Contiguous Bank 0
+            _ => {
+                unsafe { DETECTED_KIND = CartKind::None };
+                return CartKind::None;
+            }
+        };
+
+        unsafe {
+            write_volatile(CART_ENABLE_ADDR as *mut u16, 0x0001);
+            // Dummy uncached read + short delay to flush the SH-2 write buffer before SCU config.
+            let _ = read_volatile(CART_ID_ADDR as *const u8);
+            for _ in 0..64 {
+                intc::nop();
+            }
+            write_volatile(SCU_ASR0 as *mut u32, 0x2330_1FF0);
+            write_volatile(SCU_AREF as *mut u32, 0x0000_0013);
+            for _ in 0..256 {
+                intc::nop();
+            }
+
+            let p0 = EXTRAM_UNCACHED_BASE as *mut u32;
+            let p1 = (EXTRAM_UNCACHED_BASE + size - 4) as *mut u32;
+            let patterns = [(0xA55A_5AA5u32, 0x1234_5678u32), (0x5AA5_A55Au32, 0x8765_4321u32)];
+            for (v0, v1) in patterns {
+                write_volatile(p0, v0);
+                write_volatile(p1, v1);
+                if read_volatile(p0) != v0 || read_volatile(p1) != v1 {
+                    DETECTED_KIND = CartKind::None;
+                    return CartKind::None;
+                }
+            }
+
+            cache::purge();
+            ALLOCATOR.init(EXTRAM_CACHED_BASE, size);
+            DETECTED_KIND = kind;
+        }
+        kind
+    }
+
+    #[inline(always)]
+    pub fn kind() -> CartKind {
+        unsafe { read_volatile(&raw const DETECTED_KIND) }
+    }
+
+    #[inline(always)]
+    pub fn is_available() -> bool {
+        kind() != CartKind::None && ALLOCATOR.is_initialized()
+    }
+
+    pub fn alloc(layout: Layout) -> *mut u8 {
+        if !is_available() {
+            return core::ptr::null_mut();
+        }
+        ALLOCATOR.alloc(layout)
+    }
+
+    /// Frees memory previously returned by [`alloc`].
+    ///
+    /// # Safety
+    /// `ptr` must be null or a live pointer allocated from [`alloc`].
+    pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+        if is_available() {
+            unsafe { ALLOCATOR.dealloc(ptr, layout) };
+        }
+    }
+
+    pub fn stats() -> HeapStats {
+        if !is_available() {
+            return HeapStats {
+                total: 0,
+                used: 0,
+                free: 0,
+                alloc_count: 0,
+            };
+        }
+        ALLOCATOR.stats()
+    }
+
+    /// Owned, 4-byte-aligned byte buffer allocated from an Extended RAM Cartridge.
+    pub struct ExtramBuf {
+        ptr: *mut u8,
+        len: usize,
+        layout: Layout,
+    }
+
+    impl ExtramBuf {
+        pub fn new_zeroed(len: usize) -> Option<Self> {
+            if len == 0 || !is_available() {
+                return None;
+            }
+            let layout = Layout::from_size_align(len, 4).ok()?;
+            let ptr = alloc(layout);
+            if ptr.is_null() {
+                return None;
+            }
+            unsafe {
+                core::ptr::write_bytes(ptr, 0, len);
+            }
+            Some(Self { ptr, len, layout })
+        }
+
+        #[inline(always)]
+        pub fn as_slice(&self) -> &[u8] {
+            unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+        }
+
+        #[inline(always)]
+        pub fn as_mut_slice(&mut self) -> &mut [u8] {
+            unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+        }
+
+        #[inline(always)]
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        #[inline(always)]
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+
+        #[inline(always)]
+        pub fn as_ptr(&self) -> *const u8 {
+            self.ptr
+        }
+
+        #[inline(always)]
+        pub fn as_mut_ptr(&mut self) -> *mut u8 {
+            self.ptr
+        }
+    }
+
+    impl Drop for ExtramBuf {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() {
+                unsafe { dealloc(self.ptr, self.layout) };
+                self.ptr = core::ptr::null_mut();
+            }
+        }
+    }
+}

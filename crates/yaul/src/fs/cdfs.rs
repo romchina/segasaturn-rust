@@ -241,7 +241,7 @@ impl DirCache {
 }
 
 /// Streams an arbitrary byte slice `[offset .. offset + dst.len()]` from a regular ISO9660 file
-/// without heap allocation, reading full middle sectors directly into `dst`.
+/// using a single contiguous `disk_play` seek, transferring full middle sectors directly into `dst`.
 pub fn read_range(entry: &FileEntry, offset: u32, dst: &mut [u8]) -> Result<usize, CdError> {
     if entry.is_dir {
         return Err(CdError::InvalidArgument);
@@ -252,28 +252,60 @@ pub fn read_range(entry: &FileEntry, offset: u32, dst: &mut [u8]) -> Result<usiz
 
     let available = (entry.size - offset) as usize;
     let total = dst.len().min(available);
-    let mut scratch = [0u8; SECTOR_SIZE];
+    let first_sec = offset / (SECTOR_SIZE as u32);
+    let first_in_sec = (offset % (SECTOR_SIZE as u32)) as usize;
+    let last_sec = (offset + (total as u32) - 1) / (SECTOR_SIZE as u32);
+    let num_sectors = last_sec - first_sec + 1;
+    let start_fad = entry.starting_fad + first_sec;
 
-    let mut cur_offset = offset;
+    if first_in_sec == 0 && (total % SECTOR_SIZE) == 0 {
+        cd::read_sectors(start_fad, &mut dst[..total])?;
+        return Ok(total);
+    }
+
+    cd::sector_length_set(cd::SectorLength::Bytes2048)?;
+    cd::selector_reset(0, 0)?;
+    cd::cd_dev_connection_set(0)?;
+    cd::disk_play(0, start_fad, num_sectors)?;
+
+    let mut scratch = [0u8; SECTOR_SIZE];
     let mut written = 0usize;
+    let mut first_pending = first_in_sec != 0;
+    let wait_polls_max = 0x0040_0000u32;
 
     while written < total {
-        let sector_idx = cur_offset / (SECTOR_SIZE as u32);
-        let in_sector = (cur_offset % (SECTOR_SIZE as u32)) as usize;
-        let rem = total - written;
-        let fad = entry.starting_fad + sector_idx;
+        let mut ready = 0u16;
+        let mut polls = 0u32;
+        while ready == 0 {
+            ready = cd::sector_number_get(0);
+            if ready == 0 {
+                polls += 1;
+                if polls >= wait_polls_max {
+                    return Err(CdError::Timeout);
+                }
+            }
+        }
 
-        if in_sector == 0 && rem >= SECTOR_SIZE {
-            let full_bytes = (rem / SECTOR_SIZE) * SECTOR_SIZE;
-            cd::read_sectors(fad, &mut dst[written..written + full_bytes])?;
-            written += full_bytes;
-            cur_offset += full_bytes as u32;
-        } else {
-            cd::read_sector(fad, &mut scratch)?;
-            let take = rem.min(SECTOR_SIZE - in_sector);
-            dst[written..written + take].copy_from_slice(&scratch[in_sector..in_sector + take]);
+        if first_pending {
+            cd::transfer_data(0, 0, &mut scratch)?;
+            let take = total.min(SECTOR_SIZE - first_in_sec);
+            dst[..take].copy_from_slice(&scratch[first_in_sec..first_in_sec + take]);
             written += take;
-            cur_offset += take as u32;
+            first_pending = false;
+            continue;
+        }
+
+        let rem = total - written;
+        if rem >= SECTOR_SIZE {
+            let max_full = rem / SECTOR_SIZE;
+            let secs = (ready as usize).min(max_full);
+            let chunk = secs * SECTOR_SIZE;
+            cd::transfer_data(0, 0, &mut dst[written..written + chunk])?;
+            written += chunk;
+        } else {
+            cd::transfer_data(0, 0, &mut scratch)?;
+            dst[written..written + rem].copy_from_slice(&scratch[..rem]);
+            written += rem;
         }
     }
 
