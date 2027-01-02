@@ -2,6 +2,7 @@
 //! CRAM, per-line Back Screen, rotation parameters, windows, line scroll, color calculation,
 //! mosaic, color offset, and sprite mixing).
 
+pub mod alloc;
 pub mod cell;
 pub mod effects;
 

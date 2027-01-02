@@ -10,6 +10,10 @@
 | :---: | :---: | :---: |
 | ![Mednafen yaul-parity](docs/screenshots/yaul-parity-mednafen.png) | ![SSF yaul-parity](docs/screenshots/yaul-parity-ssf.png) | ![SSF yaul-game](docs/screenshots/yaul-game-ssf.png) |
 
+| Mednafen (`yaul-engine-demo`, `PASS:8/8`) | SSF PreviewVer R38 (`yaul-engine-demo`, `PASS:8/8`) |
+| :---: | :---: |
+| ![Mednafen yaul-engine-demo](docs/screenshots/yaul-engine-mednafen.png) | ![SSF yaul-engine-demo](docs/screenshots/yaul-engine-ssf.png) |
+
 ## ワークスペース構成
 
 ```text
@@ -25,6 +29,19 @@ examples/yaul-phase4/     # Phase 4 描画：RBG0 回転拡大縮小 + NBG1 パ�
 examples/yaul-phase5/     # Phase 5 音響：M68EC000 ドライバ + メールボックス + 4 ボイス・ポリフォニックミキサー
 examples/yaul-phase6/     # Phase 6 音響パイプライン：SCSP ハードウェア DSP リバーブ + CDFS WAV 読み込み・VU メーター
 examples/yaul-game/       # Phase 7 縦スクロール STG『STARBLADE』（全サブシステム統合 + AI デモ）
+crates/yaul-engine/       # celsowm/libsaturn 由来の高レベル #![no_std] ランタイム（ホストテスト対応）
+  src/math.rs             # Fix16/Vec/Mat33/Mat43/Mat4/Quat/Rgb1555/GteMatrix + yaul 変換
+  src/render3d.rs         # 近/画面クリップ、Scene3d Painter ソート、Orbit/Follow カメラ、WorldLod3d
+  src/anim3d.rs           # Skeleton3d、クロスフェード AnimPlayer3d、Root Motion、CPU スキニング/頂点アニメ
+  src/water.rs            # アニメ付き VDP1 WaterPlane、水面高さ/浮力計算、クアッドベイク
+  src/physics2.rs         # Physics2World（世代付きハンドル/移動床/センサー）、Terrain2、Character2
+  src/physics3.rs         # Obb3 球スイープ、多衝突 sphere3_ccd_step、回転 Physics3World
+  src/sprite2d.rs         # SpriteAtlas、SpriteAnimPlayer、SpriteBatch、厳密な TateLayout 変換
+  src/audio.rs            # IMA ADPCM（1024 frame ブロック）、CRI ADX v3、DiscStreamScheduler、MusicPlayer
+  src/data.rs             # SLZ1 ストリーム/インプレース展開、SaveSchema CRC32/BUP、AssetRegistry/BlockCache
+  src/runtime.rs          # Master/Slave ParallelRuntime、階層 Profiler（FRT）、Timeline、TaskScheduler
+tools/                    # ホスト側オフライン変換・検証ツール（satlz.py、bake_assets.py、check_build.py、test_tools.py）
+examples/yaul-engine-demo/# Phase 9 代表デモ：3D 歩行 + 水面 + CCD 球 + ADX/IMA + SLZ1 + Dual SH-2（PASS:8/8）
 examples/yaul-parity/     # Phase 8 libyaul 完全機能対照デモ：Mode 7/Cell/LS/W0/CC + Vdp1Font + 7 項目自己診断
 examples/vdp2-hello/      # 最小構成 VDP2 + dbgio サンプル
 boot/                     # saturn.ld（Master/Slave 各 32 KiB スタック）、IP.BIN テンプレート、ISO メタデータ
@@ -37,7 +54,7 @@ docker/                   # Dockerfile、build-saturn.sh、iso2bin2352.py、sh2e
 | モジュール | 機能 |
 | --- | --- |
 | `yaul::bios` | BIOS クロックモード取得・切替（26/28 MHz）、電源断保持メモリ、CD プレイヤー呼び出し |
-| `yaul::cpu::{intc,cache,frt,divu,dmac,dual,exceptions,sci,ubc,wdt}` | SH-2 割り込みマスク・BIOS ベクタ（`0x0600_0310`）、キャッシュパージ/非キャッシュ領域、FRT 計時、DIVU、CPU-DMAC（非同期/固定元/チェーン）、Slave SH-2 起動と `MINIT`/`SINIT` 同期、CPU 例外捕捉と赤画面ダンプ、SH7604 SCI シリアル、UBC ハードウェアブレークポイント、WDT ウォッチドッグ/インターバルタイマ |
+| `yaul::cpu::{intc,cache,frt,divu,dmac,dual,exceptions,sci,ubc,wdt}` | SH-2 割り込みマスク・BIOS ベクタ（`0x0600_0310`）、キャッシュパージ/非キャッシュ領域/2-way Cache RAM（`0xC000_0000`）、FRT 計時、DIVU、CPU-DMAC（非同期/固定元/チェーン）、Slave SH-2 起動と `MINIT`/`SINIT` 同期、CPU 例外捕捉と赤画面ダンプ、SH7604 SCI シリアル、UBC ハードウェアブレークポイント、WDT ウォッチドッグ/インターバルタイマ |
 | `yaul::scu::{ic,dma,dma_queue,dsp,timer}` | SCU 割り込みコントローラ（BIOS ベクタ/マスク）、3 段階 SCU DMA（同期/非同期/Indirect・LWRAM 安全フォールバック）、IRQ 駆動 `dma_queue` リング（既定 `Level::Level1`）、SCU DSP マイクロコード転送/ステップ/実行・`DSP_END` 割り込み、Timer 0/1 |
 | `yaul::cs0::{dram_cart,usb_cart,arp}` | A-Bus CS0 拡張カートリッジ：1 MiB/4 MiB 拡張 RAM カード検出・R/W、FTDI USB 開発カートリッジ FIFO + CRC32 ログ、Action Replay Plus (ARP) 検出・ハンドシェイク |
 | `yaul::mm` | HWRAM（約 910 KiB、`__heap_start..0x060F0000`）ベースの IRQ 安全 `#[global_allocator]`、`RegionAllocator` 分離フリーリスト、1 MiB `mm::lwram` アロケータ（4 バイト境界 RAII `LwramBuf` 付き）、および `mm::extram`（`ST-TECH-47` 1 MiB / 4 MiB 拡張 RAM カートリッジ自動初期化、`CartKind`、RAII `ExtramBuf`） |
@@ -48,8 +65,8 @@ docker/                   # Dockerfile、build-saturn.sh、iso2bin2352.py、sh2e
 | `yaul::scsp::m68k` | Motorola 68EC000 サウンドドライバクライアント（Sound RAM `0x1000` ロックフリーメールボックス、24 ステップ DSP `OFF`/`ECHO`/`HALL`/`ROOM`、Heartbeat/Timer A/`CA`/`EFREG` ピーク/リング計測、4 波形・ポリフォニックミキサー） |
 | `yaul::bup` | セガサターン BIOS バックアップ RAM（`0x0600_0354` / `0x0600_0358`）32 KiB SRAM フォーマット・読み書き・検証・削除・一覧取得 |
 | `yaul::game` | 汎用 `#![no_std]` ゲーム補助（`Rng32` xorshift32、`Aabb`、`AnimTimer`、`FlashTimer`） |
-| `yaul::gamemath` | `Rgb1555`、`Fix16`（16.16 固定小数点、`sin16`/`cos16`/`sqrt`/`inv_sqrt`/`tan`/`atan2`/`asin`/`acos`）、`Int16Vec2`/`Int16Vec3`/`Int32Vec*`/`Uint*Vec*`/`Vec2`/`Vec3`、`Mat33`/`Mat43`/`MatrixStack`、`Quat`（`nlerp`/`slerp`/行列変換） |
-| `yaul::vdp2` (+ `cell`, `effects`) | シャドウレジスタミラー、CRAM Mode 0/1/2（`cram_write_rgb888` / `cram_write_palette_rgb888`）、Hi-Res 倍密度インタレース（`Res640x448i`/`Res704x448i`/`Res640x480i`/`Res704x480i`、`set_resolution`、`is_odd_field`/`is_pal`）、NBG0 1024×512 8bpp ビットマップ（`setup_nbg0_hires_8bpp_bitmap`、`clear_hires_8bpp`、`fill_hires_8bpp_rect`、LWRAM 安全 CPU-DMAC Ch1 `blit_8bpp_rect_1024`）、NBG0..NBG3/RBG0/RBG1 ビットマップおよびセル／タイルマップモード、96 バイト RBG0 回転テーブル・16/32-bit 係数テーブル（Mode 7 透視地面）、ラインスクロール、垂直セルスクロール、ラインカラー画面、ハードウェアカラー演算、特殊機能/スプライト制御、W0/W1/ライン/スプライトウィンドウ |
+| `yaul::gamemath` | `Rgb1555`、`Fix16`（16.16 固定小数点、`sin16`/`cos16`/`sin_cos16`/`floor_shift_i32`/`sqrt`/`inv_sqrt`/`tan`/`atan2`/`asin`/`acos`）、`GteMatrix`（bit-exact PS1 4.12）、`Int16Vec2`/`Int16Vec3`/`Int32Vec*`/`Uint*Vec*`/`Vec2`/`Vec3`、`Mat33`/`Mat43`/`MatrixStack`、`Quat`（`nlerp`/`slerp`/行列変換） |
+| `yaul::vdp2` (+ `alloc`, `cell`, `effects`) | シャドウレジスタミラー、`Vdp2VramAlloc`、CRAM Mode 0/1/2（`cram_write_rgb888` / `cram_write_palette_rgb888`）、Hi-Res 倍密度インタレース（`Res640x448i`/`Res704x448i`/`Res640x480i`/`Res704x480i`、`set_resolution`、`is_odd_field`/`is_pal`）、NBG0 1024×512 8bpp ビットマップ（`setup_nbg0_hires_8bpp_bitmap`、`clear_hires_8bpp`、`fill_hires_8bpp_rect`、LWRAM 安全 CPU-DMAC Ch1 `blit_8bpp_rect_1024`）、NBG0..NBG3/RBG0/RBG1 ビットマップおよびセル／タイルマップモード、96 バイト RBG0 回転テーブル・16/32-bit 係数テーブル（Mode 7 透視地面）、ラインスクロール、垂直セルスクロール、ラインカラー画面、ハードウェアカラー演算、特殊機能/スプライト制御、W0/W1/ライン/スプライトウィンドウ |
 | `yaul::vdp1` (+ `sync`) | 32 バイト境界 `CommandTable`（Bank16..256/CLUT16 拡大縮小・変形スプライト、メッシュ、半透明、シャドウ、グーロー、ユーザークリップ、ジャンプ/スキップ）、`VramPartitions`、`upload_8bpp_texture`、`init_env`/`apply_env`（Hi-Res 8bpp `>352`・倍密度インタレース `>256` 対応）、ダブルバッファ非同期 `vdp1::sync`（SCU DMA `Level0` + `SpriteEnd`） |
 | `yaul::vdp` | SCU `VBlank-IN` / `VBlank-OUT` 割り込み駆動の統合フレーム同期、VDP1 コミット・SMPC 自動ポーリング |
 | `yaul::dbgio` (+ `vdp1_font`, `serial`) | 8×8 ASCII ビットマップフォント、VDP2 NBG0 コンソール（RGB1555 / 8bpp インデックス）、VDP1 4bpp CLUT16 `Vdp1Font`（NBG0 無効時でも描画可）、SH7604 SCI `SerialConsole` |
@@ -88,6 +105,14 @@ docker/                   # Dockerfile、build-saturn.sh、iso2bin2352.py、sh2e
 
 # Phase 8 libyaul 機能対照デモ（7 項目自己診断 + Mode 7/Cell/LS/W0/CC + Vdp1Font；十字キー移動 / A W0 / B LS / X CC / Start リセット）
 .\build.ps1 -Example yaul-parity -Run
+
+# Phase 9 高レベルランタイムデモ（8 項目自己診断 + 3D 歩行/水面/CCD/ADX/IMA/SLZ1/Dual SH-2；A アニメ / B ジャンプ / X 水面 / 十字キー回転 / Start リセット）
+.\build.ps1 -Example yaul-engine-demo -Run
+
+# ホスト単体テスト・オフラインツール検証（Docker 不要）
+cargo test -p yaul-engine
+python tools/test_tools.py
+python tools/check_build.py yaul-engine-demo
 
 # 最小サンプル vdp2-hello
 .\build.ps1 -Example vdp2-hello -Run
@@ -159,10 +184,18 @@ mednafen -ss.region_autodetect 0 -ss.region_default jp out/yaul-parity.cue
   - CD-Block メタデータ転送（`0x0200`、`0x2000`、`0x2001`、`0x7300`）の `HIRQ_EHST` 待ちを削除し、読み込み口を `0x2589_8000`（`DATATRNS`）16-bit に変更（セクタ転送 `0x6300` は `0x2581_8000` 32-bit を維持）。
   - VDP2 `KTCTL.RAKDBS` を `ST-058` 極性（`Bits32 = 0`、`Bits16 = 1`）へ修正、`KTAOF` シフト量を `>> 18`（32-bit）/ `>> 17`（16-bit）へ修正、`vdp2::init()` に `ZMXIN1/ZMYIN1 = 1` を追加。
 
+### Phase 9（`yaul-engine-demo` — `celsowm/libsaturn` 統合）
+- **ホストテスト & オフラインツール**：`cargo test -p yaul-engine`（**51/51 合格**、0.00s、0 警告）、`python tools/test_tools.py`（**13/13 合格**：`satlz.py`、`bake_assets.py`、`check_build.py`）。
+- **全 9 サンプルが 0 エラー / 0 警告でビルド成功**（`yaul-engine-demo`：`0.BIN` 約 165.6 KiB、HWRAM 17.1%、`check_build.py` で 270/270 `MODE1/2352` セクタ検証済み）。
+- **両エミュレータで `PASS:8/8`（Mednafen / SSF PreviewVer R38 で完全一致描画）**：
+  - `3D+G OK 2100`、`ANIM OK WK`、`WATR OK ON`、`PH2T OK E7 TY`、`PH3C OK`、`SLZ  OK BP:Y`、`AUD  AIS CD:Y`、`PAR  OK C3 S1 RY`（Master + Slave SH-2、FRT `Profiler`、2-way Cache RAM）。
+  - **Mednafen**：`IRQ:0179 DRW:0043 -> IRQ:0363 DRW:0227`（184/184 = 60 fps 張り付き）；**SSF PreviewVer R38**：`PASS:8/8`（`IRQ:0765 DRW:0659`、`MS--`、`------`）。
+
 ## ライセンスとクレジット
 
 [MIT License](LICENSE) の下で公開しています（Copyright (c) 2026 romchina）。
 
 クレジット：
 - [`yaul-org/libyaul`](https://github.com/yaul-org/libyaul)（MIT）— アーキテクチャ参考および `boot/ip.sx` の元実装（Copyright (c) 2012-2019 Anders Montonen）
+- [`celsowm/libsaturn`](https://github.com/celsowm/libsaturn)（MIT）— 高レベルランタイム、`SLZ1`、IMA ADPCM / CRI ADX v3、PS1 GTE 演算、物理、オフラインツール仕様の参考
 - [`rust-lang/rustc_codegen_gcc`](https://github.com/rust-lang/rustc_codegen_gcc) — SuperH SH-2 向け Rust コード生成バックエンド

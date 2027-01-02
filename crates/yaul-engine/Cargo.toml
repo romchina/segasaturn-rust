@@ -1,0 +1,14 @@
+[package]
+name = "yaul-engine"
+version = "0.1.0"
+edition = "2024"
+description = "High-level #![no_std] Sega Saturn game runtime absorbed from celsowm/libsaturn (3D/animation/water, 2D/3D physics, ADPCM/ADX streaming, SLZ1, parallel SH-2)"
+license = "MIT"
+repository = "https://github.com/romchina/segasaturn-rust"
+
+[features]
+default = []
+saturn = ["dep:yaul"]
+
+[dependencies]
+yaul = { path = "../yaul", optional = true }

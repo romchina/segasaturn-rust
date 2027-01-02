@@ -14,6 +14,21 @@ name = "yaul"
 version = "0.1.0"
 
 [[package]]
+name = "yaul-engine"
+version = "0.1.0"
+dependencies = [
+ "yaul",
+]
+
+[[package]]
+name = "yaul-engine-demo"
+version = "0.1.0"
+dependencies = [
+ "yaul",
+ "yaul-engine",
+]
+
+[[package]]
 name = "yaul-game"
 version = "0.1.0"
 dependencies = [

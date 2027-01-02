@@ -25,6 +25,22 @@ const ATAN_Q30: [i32; 20] = [
 /// `round(2^32 / (2π))` for converting `Fix16` radians to `u16` full-turn angles without division.
 const INV_TWO_PI_Q32: i64 = 683_565_276;
 
+/// Floor arithmetic right shift of a signed 32-bit integer: `floor(v / 2^shift)`.
+///
+/// Uses the logical-shift bias trick so SH-2 computes an exact arithmetic floor shift
+/// without requiring a multi-cycle barrel-shift sign-extension sequence.
+#[inline(always)]
+pub const fn floor_shift_i32(v: i32, shift: u32) -> i32 {
+    if shift == 0 {
+        return v;
+    }
+    if shift >= 32 {
+        return if v < 0 { -1 } else { 0 };
+    }
+    let bias: u32 = 0x8000_0000;
+    (((v as u32).wrapping_add(bias)) >> shift).wrapping_sub(bias >> shift) as i32
+}
+
 /// Rounded integer square root of an unsigned 64-bit value.
 #[inline]
 pub(crate) const fn isqrt_u64(mut n: u64) -> u64 {
@@ -231,6 +247,12 @@ impl Fix16 {
         Self::sin(angle.wrapping_add(64))
     }
 
+    /// Simultaneous `(sin, cos)` of `angle` where `256` corresponds to a full `2π` turn.
+    #[inline(always)]
+    pub const fn sin_cos(angle: u8) -> (Self, Self) {
+        (Self::sin(angle), Self::cos(angle))
+    }
+
     /// Sine of `angle` across `65536` steps per `2π` turn, linearly interpolating `SIN_Q1`.
     #[inline]
     pub const fn sin16(angle: u16) -> Self {
@@ -253,6 +275,18 @@ impl Fix16 {
     #[inline(always)]
     pub const fn cos16(angle: u16) -> Self {
         Self::sin16(angle.wrapping_add(16384))
+    }
+
+    /// Simultaneous `(sin, cos)` of `angle` across `65536` steps per `2π` turn.
+    #[inline(always)]
+    pub const fn sin_cos16(angle: u16) -> (Self, Self) {
+        (Self::sin16(angle), Self::cos16(angle))
+    }
+
+    /// Divides `self` by `rhs` without a zero check. Caller must guarantee `rhs.0 != 0`.
+    #[inline(always)]
+    pub const fn div_unchecked(self, rhs: Self) -> Self {
+        Self((((self.0 as i64) << 16) / (rhs.0 as i64)) as i32)
     }
 
     #[inline(always)]

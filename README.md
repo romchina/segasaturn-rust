@@ -10,6 +10,10 @@ A pure-Rust `#![no_std]` (+ `alloc`) Sega Saturn SDK powered by **`rustc_codegen
 | :---: | :---: | :---: |
 | ![Mednafen yaul-parity](docs/screenshots/yaul-parity-mednafen.png) | ![SSF yaul-parity](docs/screenshots/yaul-parity-ssf.png) | ![SSF yaul-game](docs/screenshots/yaul-game-ssf.png) |
 
+| Mednafen (`yaul-engine-demo`, `PASS:8/8`) | SSF PreviewVer R38 (`yaul-engine-demo`, `PASS:8/8`) |
+| :---: | :---: |
+| ![Mednafen yaul-engine-demo](docs/screenshots/yaul-engine-mednafen.png) | ![SSF yaul-engine-demo](docs/screenshots/yaul-engine-ssf.png) |
+
 ## Workspace Structure
 
 ```text
@@ -25,6 +29,19 @@ examples/yaul-phase4/     # Phase 4 graphics: RBG0 rotation/zoom + NBG1 parallax
 examples/yaul-phase5/     # Phase 5 audio: M68EC000 driver + lock-free mailbox + 4-voice polyphonic mixer
 examples/yaul-phase6/     # Phase 6 audio pipeline: SCSP DSP reverb/echo + ISO9660/CDFS WAV loading & VU meters
 examples/yaul-game/       # Phase 7 complete vertical arcade shmup STARBLADE (all subsystems + AI attract mode)
+crates/yaul-engine/       # High-level #![no_std] game runtime absorbed from celsowm/libsaturn (host-testable!)
+  src/math.rs             # Fix16/Vec/Mat33/Mat43/Mat4/Quat/Rgb1555/GteMatrix + yaul conversions
+  src/render3d.rs         # Near/screen clippers, Scene3d Painter sort, Orbit/Follow cameras, WorldLod3d
+  src/anim3d.rs           # Skeleton3d, crossfading AnimPlayer3d, root motion, CPU skinning & vertex anim
+  src/water.rs            # Animated VDP1 WaterPlane grid, surface sampling, buoyancy & quad baking
+  src/physics2.rs         # Physics2World (generational IDs, moving platforms, sensors), Terrain2, Character2
+  src/physics3.rs         # Obb3 sphere cast, multi-impact sphere3_ccd_step, rolling Physics3World
+  src/sprite2d.rs         # SpriteAtlas, SpriteAnimPlayer, SpriteBatch & exact TateLayout mapping
+  src/audio.rs            # IMA ADPCM (1024-frame blocks), CRI ADX v3, DiscStreamScheduler & MusicPlayer
+  src/data.rs             # SLZ1 streaming/in-place decoder, SaveSchema CRC32/BUP, AssetRegistry & BlockCache
+  src/runtime.rs          # Master/Slave ParallelRuntime, hierarchical Profiler (FRT), Timeline & Tasks
+tools/                    # Host offline baker & build verifier (satlz.py, bake_assets.py, check_build.py, test_tools.py)
+examples/yaul-engine-demo/# Phase 9 flagship demo: 3D walker + water + CCD sphere + ADX/IMA + SLZ1 + Dual SH-2 (PASS:8/8)
 examples/yaul-parity/     # Phase 8 libyaul parity showcase: Mode 7/Cell/LS/W0/CC + Vdp1Font + 7 self-tests
 examples/vdp2-hello/      # Minimal VDP2 + dbgio starter example
 boot/                     # saturn.ld (incl. 32 KiB Master/Slave stacks), IP.BIN template & ISO metadata files
@@ -37,7 +54,7 @@ docker/                   # Dockerfile, build-saturn.sh, iso2bin2352.py & sh2eb-
 | Module | Features |
 | --- | --- |
 | `yaul::bios` | BIOS clock mode query/switch (26/28 MHz), persistent memory, CD player jump |
-| `yaul::cpu::{intc,cache,frt,divu,dmac,dual,exceptions,sci,ubc,wdt}` | SH-2 interrupt mask & BIOS CPU vectors (`0x0600_0310`), cache purge/uncached mirror, FRT timing, hardware DIVU, CPU-DMAC (async/fixed-src/chained), dual Slave SH-2 boot & `MINIT`/`SINIT` sync, CPU exception handlers with red crash dump, SH7604 SCI serial, UBC hardware breakpoints, WDT watchdog/interval timer |
+| `yaul::cpu::{intc,cache,frt,divu,dmac,dual,exceptions,sci,ubc,wdt}` | SH-2 interrupt mask & BIOS CPU vectors (`0x0600_0310`), cache purge/uncached mirror/2-way Cache RAM (`0xC000_0000`), FRT timing, hardware DIVU, CPU-DMAC (async/fixed-src/chained), dual Slave SH-2 boot & `MINIT`/`SINIT` sync, CPU exception handlers with red crash dump, SH7604 SCI serial, UBC hardware breakpoints, WDT watchdog/interval timer |
 | `yaul::scu::{ic,dma,dma_queue,dsp,timer}` | SCU interrupt controller (BIOS vectors/masking), 3-level SCU DMA (sync/async/indirect with LWRAM CPU fallback), IRQ-driven `dma_queue` ring (default `Level::Level1`), SCU DSP microcode upload/step/exec/data RAM I/O & `DSP_END` IRQ, Timer 0/1 |
 | `yaul::cs0::{dram_cart,usb_cart,arp}` | A-Bus CS0 cartridges: 1 MiB / 4 MiB DRAM expansion cart probe & R/W, FTDI USB Dev Cart FIFO + CRC32 logging, Action Replay Plus (ARP) probe & comms handshake |
 | `yaul::mm` | IRQ-safe HWRAM `#[global_allocator]` (~910 KiB, `__heap_start..0x060F0000`), segregated-list `RegionAllocator`, 1 MiB `mm::lwram` allocator (+ 4-byte-aligned RAII `LwramBuf`), and `mm::extram` (`ST-TECH-47` 1 MiB / 4 MiB Extended RAM Cartridge auto-init, `CartKind`, RAII `ExtramBuf`) |
@@ -48,8 +65,8 @@ docker/                   # Dockerfile, build-saturn.sh, iso2bin2352.py & sh2eb-
 | `yaul::scsp::m68k` | Motorola 68EC000 sound driver client (Sound RAM `0x1000` lock-free mailbox, 24-step hardware DSP `OFF`/`ECHO`/`HALL`/`ROOM`, Heartbeat/Timer A/`CA`/`EFREG` peak/ring telemetry, 4 waveforms & polyphonic mixer) |
 | `yaul::bup` | Saturn BIOS Backup RAM (`0x0600_0354` / `0x0600_0358`) 32 KiB SRAM format, read, write, verify, delete & directory listing |
 | `yaul::game` | Reusable `#![no_std]` game helpers (`Rng32` xorshift32, `Aabb`, `AnimTimer`, `FlashTimer`) |
-| `yaul::gamemath` | `Rgb1555`, `Fix16` (16.16 fixed-point, `sin16`/`cos16`/`sqrt`/`inv_sqrt`/`tan`/`atan2`/`asin`/`acos`), `Int16Vec2`/`Int16Vec3`/`Int32Vec*`/`Uint*Vec*`/`Vec2`/`Vec3`, `Mat33`/`Mat43`/`MatrixStack`, `Quat` (`nlerp`/`slerp`/matrix conversion) |
-| `yaul::vdp2` (+ `cell`, `effects`) | Shadow register mirror, CRAM Mode 0/1/2 (`cram_write_rgb888` / `cram_write_palette_rgb888`), Hi-Res double-density interlace (`Res640x448i`/`Res704x448i`/`Res640x480i`/`Res704x480i`, `set_resolution`, `is_odd_field`/`is_pal`), NBG0 1024×512 8bpp bitmap (`setup_nbg0_hires_8bpp_bitmap`, `clear_hires_8bpp`, `fill_hires_8bpp_rect`, LWRAM-safe CPU-DMAC Ch1 `blit_8bpp_rect_1024`), NBG0..NBG3/RBG0/RBG1 bitmap & Cell/Tilemap modes, 96-byte RBG0 rotation tables & 16/32-bit coefficient tables (Mode 7 perspective ground), Line Scroll, Vertical Cell Scroll, Line Color Screen, Hardware Color Calculation, Special Function/Sprite control, W0/W1/Line/Sprite Windows |
+| `yaul::gamemath` | `Rgb1555`, `Fix16` (16.16 fixed-point, `sin16`/`cos16`/`sin_cos16`/`floor_shift_i32`/`sqrt`/`inv_sqrt`/`tan`/`atan2`/`asin`/`acos`), `GteMatrix` (bit-exact PS1 4.12), `Int16Vec2`/`Int16Vec3`/`Int32Vec*`/`Uint*Vec*`/`Vec2`/`Vec3`, `Mat33`/`Mat43`/`MatrixStack`, `Quat` (`nlerp`/`slerp`/matrix conversion) |
+| `yaul::vdp2` (+ `alloc`, `cell`, `effects`) | Shadow register mirror, `Vdp2VramAlloc`, CRAM Mode 0/1/2 (`cram_write_rgb888` / `cram_write_palette_rgb888`), Hi-Res double-density interlace (`Res640x448i`/`Res704x448i`/`Res640x480i`/`Res704x480i`, `set_resolution`, `is_odd_field`/`is_pal`), NBG0 1024×512 8bpp bitmap (`setup_nbg0_hires_8bpp_bitmap`, `clear_hires_8bpp`, `fill_hires_8bpp_rect`, LWRAM-safe CPU-DMAC Ch1 `blit_8bpp_rect_1024`), NBG0..NBG3/RBG0/RBG1 bitmap & Cell/Tilemap modes, 96-byte RBG0 rotation tables & 16/32-bit coefficient tables (Mode 7 perspective ground), Line Scroll, Vertical Cell Scroll, Line Color Screen, Hardware Color Calculation, Special Function/Sprite control, W0/W1/Line/Sprite Windows |
 | `yaul::vdp1` (+ `sync`) | 32-byte aligned `CommandTable` (Bank16..256/CLUT16 scaled & distorted sprites, Mesh, half-trans, Shadow, Gouraud, UserClip, jump/skip), `VramPartitions`, `upload_8bpp_texture`, `init_env`/`apply_env` (incl. Hi-Res 8bpp `>352` & double-density interlace `>256`) & double-buffered async `vdp1::sync` (SCU DMA `Level0` + `SpriteEnd`) |
 | `yaul::vdp` | Unified frame sync driven by SCU `VBlank-IN` / `VBlank-OUT`, VDP1 commit & automatic SMPC polling |
 | `yaul::dbgio` (+ `vdp1_font`, `serial`) | 8×8 ASCII bitmap font, VDP2 NBG0 console (RGB1555 / 8bpp indexed), VDP1 4bpp CLUT16 `Vdp1Font` (works with NBG0 disabled) & SH7604 SCI `SerialConsole` |
@@ -88,6 +105,14 @@ docker/                   # Dockerfile, build-saturn.sh, iso2bin2352.py & sh2eb-
 
 # Phase 8 libyaul parity showcase (7 self-tests + Mode 7/Cell/LS/W0/CC + Vdp1Font; D-Pad pan / A W0 / B LS / X CC / Start reset)
 .\build.ps1 -Example yaul-parity -Run
+
+# Phase 9 high-level runtime demo (8 self-tests + 3D walker/water/CCD/ADX/IMA/SLZ1/Dual SH-2; A anim / B jump / X water / D-Pad orbit / Start reset)
+.\build.ps1 -Example yaul-engine-demo -Run
+
+# Host-side tests & offline asset verification (no Docker required!)
+cargo test -p yaul-engine
+python tools/test_tools.py
+python tools/check_build.py yaul-engine-demo
 
 # Minimal vdp2-hello example
 .\build.ps1 -Example vdp2-hello -Run
@@ -159,10 +184,18 @@ mednafen -ss.region_autodetect 0 -ss.region_default jp out/yaul-parity.cue
   - CD-Block metadata transfers (`0x0200`, `0x2000`, `0x2001`, `0x7300`) omit `HIRQ_EHST` wait and read 16-bit words from `0x2589_8000` (`DATATRNS`) while sector transfers (`0x6300`) stay on 32-bit `0x2581_8000` (`DTR`).
   - VDP2 `KTCTL.RAKDBS` fixed to `ST-058` polarity (`Bits32 = 0`, `Bits16 = 1`), `KTAOF` shifts fixed (`>> 18` for 32-bit / `>> 17` for 16-bit), and `vdp2::init()` initializes `ZMXIN1/ZMYIN1 = 1`.
 
+### Phase 9 (`yaul-engine-demo` — absorbing `celsowm/libsaturn`)
+- **Host tests & offline tools**: `cargo test -p yaul-engine` (**51/51 passed** in 0.00s, 0 warnings); `python tools/test_tools.py` (**13/13 passed** covering `satlz.py`, `bake_assets.py` texture/atlas/OBJ/IMA/ADX/romdisk, and `check_build.py`).
+- **All 9 Saturn examples compile with 0 errors and 0 warnings** (`yaul-engine-demo`: `0.BIN` raw ~165.6 KiB, 17.1% HWRAM, `check_build.py` verified 270/270 `MODE1/2352` sectors).
+- **Dual-emulator `PASS:8/8` (identical rendering on Mednafen & SSF PreviewVer R38)**:
+  - `3D+G OK 2100`, `ANIM OK WK`, `WATR OK ON`, `PH2T OK E7 TY`, `PH3C OK`, `SLZ  OK BP:Y`, `AUD  AIS CD:Y`, `PAR  OK C3 S1 RY` (Master + Slave SH-2, FRT `Profiler`, 2-way Cache RAM).
+  - **Mednafen**: `IRQ:0179 DRW:0043 -> IRQ:0363 DRW:0227` (184/184 = locked 60 fps); **SSF PreviewVer R38**: `PASS:8/8` (`IRQ:0765 DRW:0659`, `MS--`, `------`).
+
 ## License & Credits
 
 Released under the [MIT License](LICENSE) (Copyright (c) 2026 romchina).
 
 Credits:
 - [`yaul-org/libyaul`](https://github.com/yaul-org/libyaul) (MIT) — architectural reference and `boot/ip.sx` adaptation (Copyright (c) 2012-2019 Anders Montonen)
+- [`celsowm/libsaturn`](https://github.com/celsowm/libsaturn) (MIT) — high-level runtime, `SLZ1`, IMA ADPCM / CRI ADX v3, PS1 GTE math, physics, and offline tool format references
 - [`rust-lang/rustc_codegen_gcc`](https://github.com/rust-lang/rustc_codegen_gcc) — SuperH SH-2 Rust codegen backend

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/yaul",
+    "crates/yaul-engine",
     "examples/yaul-showcase",
     "examples/yaul-phase3",
     "examples/yaul-phase4",
@@ -9,12 +10,12 @@ members = [
     "examples/yaul-phase6",
     "examples/yaul-game",
     "examples/yaul-parity",
+    "examples/yaul-engine-demo",
     "examples/vdp2-hello",
 ]
 
 [profile.dev]
 opt-level = 1
-panic = "abort"
 
 [profile.release]
 opt-level = 2
